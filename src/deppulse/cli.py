@@ -138,7 +138,7 @@ def _risk_flags(item: dict[str, Any]) -> list[str]:
         for flag in verdict.get("risk_flags") or []
         if flag.get("code")
     )
-    return codes
+    return list(dict.fromkeys(codes))
 
 
 def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[dict[str, Any]]:
@@ -175,6 +175,8 @@ def _score_cell(item: dict[str, Any]) -> str:
     if not verdict:
         return "—"
     if not verdict.get("assessable"):
+        if verdict.get("reason") == "unsupported_host":
+            return "— 暂不支持"
         return "— 不可评估"
     return str(verdict.get("score"))
 

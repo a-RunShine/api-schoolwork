@@ -426,3 +426,16 @@ def test_pyproject_declares_deppulse_console_script() -> None:
     assert "[project.scripts]" in pyproject
     assert 'deppulse = "deppulse.cli:main"' in pyproject
 
+
+def test_cli_deduplicates_matching_flag_present_on_item_and_verdict(tmp_path) -> None:
+    flag = _flag("deprecated", "包已弃用")
+    payload = _scan_payload(flags=[flag])
+    payload["items"][0]["verdict"]["risk_flags"] = [flag]
+    code, out, err = _run(tmp_path, handler=lambda request: httpx.Response(200, json=payload))
+
+    assert code == cli.EXIT_RISK
+    assert "- request: deprecated\n" in out
+    assert "deprecated, deprecated" not in out
+    assert "request(deprecated)" in err
+
+
