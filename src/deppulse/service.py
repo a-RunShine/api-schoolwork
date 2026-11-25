@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from deppulse.alternatives import suggest_alternatives
@@ -14,6 +14,7 @@ from deppulse.clients.mapping import PackageMapperClient, deduplicate_repo_slugs
 from deppulse.manifests import parse_manifest_result
 from deppulse.models import (
     Ecosystem,
+    HealthVerdict,
     ManifestItemResult,
     ManifestScanResult,
     PackageCompareResponse,
@@ -25,25 +26,21 @@ from deppulse.models import (
 )
 from deppulse.scoring import evaluate_repo_health, evaluate_risk_flags
 from deppulse.storage import DepPulseStore
+from deppulse.utils import default_now, ensure_utc
 
 GITHUB_HOST = "github.com"
+UNSUPPORTED_HOST_ERROR = "仓库托管于 {host}，当前仅支持 GitHub 仓库健康度取数"
+BUS_FACTOR_UNSAMPLED = "未采样"
 
 MAX_COMPARE_PACKAGES = 4
 MIN_COMPARE_PACKAGES = 2
-
-
-def _default_now() -> datetime:
-    """Return the current timezone-aware UTC timestamp."""
-    return datetime.now(UTC)
-
-
-_CODE = chr(96)
+INLINE_CODE_MARKER = "`"
 
 
 def _code(value: Any) -> str:
     """Render a value as an inline Markdown code span."""
     text = "-" if value is None or str(value).strip() == "" else str(value).strip()
-    return _CODE + text + _CODE
+    return INLINE_CODE_MARKER + text + INLINE_CODE_MARKER
 
 
 def _cell(value: Any) -> str:
@@ -57,11 +54,7 @@ def _cell(value: Any) -> str:
 
 
 def _iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).isoformat()
+    return ensure_utc(value).isoformat() if value is not None else None
 
 
 class DepPulseService:
@@ -77,7 +70,7 @@ class DepPulseService:
         self._store = store
         self._mapper = mapper
         self._github = github
-        self._now_fn = now_fn or _default_now
+        self._now_fn = now_fn or default_now
 
     # -- public API -------------------------------------------------------
 
@@ -229,7 +222,7 @@ class DepPulseService:
                     "- 凭证状态: " + ("已配置" if quota.token_configured else "未配置"),
                     "- 模式: " + _code(quota.mode),
                     "- 是否降级: " + ("是" if quota.degraded else "否"),
-                    "- 是否触发限流: " + ("是" if quota.rate_limited else "否"),
+                    "- 是否触发配额耗尽: " + ("是" if quota.rate_limited else "否"),
                     "- GraphQL 配额: " + _cell(quota.remaining) + " / " + _cell(quota.limit),
                     "- 配额重置时间: " + _cell(_iso(quota.reset_at)),
                     "- 降级原因: " + _cell(quota.degraded_reason),
@@ -404,7 +397,25 @@ class DepPulseService:
             "monorepo_shared_with": shared_with,
         }
 
-        if mapping.repo_host != GITHUB_HOST or not mapping.repo_full_name:
+        if mapping.repo_full_name and mapping.repo_host and mapping.repo_host != GITHUB_HOST:
+            # A resolved repository on a non-GitHub forge is Not Assessable, never Unmapped.
+            host = mapping.repo_host
+            flags = evaluate_risk_flags(None, assessed_at, mapping=mapping)
+            return ManifestItemResult(
+                **common,
+                status="not_assessable",
+                verdict=HealthVerdict(
+                    assessable=False,
+                    reason="unsupported_host",
+                    score=None,
+                    risk_flags=flags,
+                    assessed_at=assessed_at,
+                ),
+                risk_flags=flags,
+                error=UNSUPPORTED_HOST_ERROR.format(host=host),
+            )
+
+        if not mapping.repo_full_name:
             return ManifestItemResult(
                 **common,
                 status="unmapped",
@@ -446,7 +457,7 @@ class DepPulseService:
     # -- helpers ----------------------------------------------------------
 
     def _github_token_configured(self) -> bool:
-        return bool(getattr(self._github, "_token", None))
+        return self._github.token_configured
 
     def _base_quota(self, *, authenticated: bool | None = None) -> QuotaStatus:
         configured = (
@@ -496,7 +507,11 @@ def _count_statuses(items: list[ManifestItemResult]) -> dict[str, int]:
 
 
 def _bus_factor_cell(snapshot: RepoSnapshot | None) -> str | None:
-    if snapshot is None or snapshot.unique_human_authors is None:
+    if snapshot is None:
+        return None
+    if snapshot.recent_human_commits is None:
+        return BUS_FACTOR_UNSAMPLED
+    if snapshot.unique_human_authors is None:
         return None
     share = snapshot.top_author_share
     if share is None:

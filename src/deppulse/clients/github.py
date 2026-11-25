@@ -11,6 +11,7 @@ import httpx
 
 from deppulse.models import QuotaStatus, RateLimitBucket, RepoSnapshot
 from deppulse.scoring import compute_bus_factor
+from deppulse.utils import default_now, ensure_utc, merge_previous_names
 
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 GITHUB_REST_BASE = "https://api.github.com"
@@ -60,20 +61,9 @@ _REPO_FIELDS = """
 SINCE_4W_DAYS = 28
 
 
-def default_now() -> datetime:
-    """Return the current timezone-aware UTC timestamp."""
-    return datetime.now(UTC)
-
-
 def _since4w(fetched_at: datetime) -> str:
     """Render the GraphQL GitTimestamp for the four-week commit window."""
     return (fetched_at - timedelta(days=SINCE_4W_DAYS)).isoformat().replace("+00:00", "Z")
-
-
-def _ensure_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -83,7 +73,7 @@ def _parse_datetime(value: Any) -> datetime | None:
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
-        return _ensure_utc(datetime.fromisoformat(text))
+        return ensure_utc(datetime.fromisoformat(text))
     except ValueError:
         return None
 
@@ -144,12 +134,18 @@ def _commits_4w(repo: dict[str, Any]) -> int | None:
     return _total_count(target.get("history"))
 
 
-def _recent_commit_nodes(repo: dict[str, Any]) -> list[dict[str, Any]]:
+def _recent_history(repo: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the default branch's commit history connection, when GitHub sampled it."""
     target = _default_branch_target(repo, "recentHistory")
     if not isinstance(target, dict):
-        return []
+        return None
     history = target.get("history")
-    if not isinstance(history, dict):
+    return history if isinstance(history, dict) else None
+
+
+def _recent_commit_nodes(repo: dict[str, Any]) -> list[dict[str, Any]]:
+    history = _recent_history(repo)
+    if history is None:
         return []
     nodes = history.get("nodes")
     if not isinstance(nodes, list):
@@ -157,28 +153,31 @@ def _recent_commit_nodes(repo: dict[str, Any]) -> list[dict[str, Any]]:
     return [node for node in nodes if isinstance(node, dict)]
 
 
-def _merge_previous_names(
+def _measured_human_commits(repo: dict[str, Any], measured: int) -> int | None:
+    """Keep the measured count only when a commit history sample was actually returned."""
+    return measured if _recent_history(repo) is not None else None
+
+
+def _merged_previous_names(
     prior: RepoSnapshot | None,
     *,
     requested_slug: str,
     canonical_full_name: str,
 ) -> list[str]:
-    names: list[str] = []
+    """Collect prior/requested names and delegate canonical merge semantics."""
+    existing: list[str] = []
+    extra: list[str] = []
     if prior is not None:
-        names.extend(prior.previous_names)
-        if prior.full_name and prior.full_name.lower() != canonical_full_name.lower():
-            names.append(prior.full_name)
-    if requested_slug and requested_slug.lower() != canonical_full_name.lower():
-        names.append(requested_slug)
-    deduped: list[str] = []
-    seen: set[str] = set()
-    for name in names:
-        key = name.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(name)
-    return deduped
+        existing.extend(prior.previous_names)
+        if prior.full_name:
+            extra.append(prior.full_name)
+    if requested_slug:
+        extra.append(requested_slug)
+    return merge_previous_names(
+        existing,
+        current_full_name=canonical_full_name,
+        extra_names=extra,
+    )
 
 
 def _snapshot_from_graphql(
@@ -198,7 +197,7 @@ def _snapshot_from_graphql(
         database_id=database_id,
         node_id=repo.get("id"),
         full_name=full_name,
-        previous_names=_merge_previous_names(
+        previous_names=_merged_previous_names(
             prior,
             requested_slug=requested_slug,
             canonical_full_name=full_name,
@@ -213,7 +212,7 @@ def _snapshot_from_graphql(
         open_issues=_total_count(repo.get("openIssues")) if has_issues else None,
         closed_issues=_total_count(repo.get("closedIssues")) if has_issues else None,
         commits_4w=_commits_4w(repo),
-        recent_human_commits=bus_factor.recent_human_commits,
+        recent_human_commits=_measured_human_commits(repo, bus_factor.recent_human_commits),
         top_author_share=bus_factor.top_author_share,
         unique_human_authors=bus_factor.unique_human_authors,
         commit_window_days=bus_factor.window_span_days,
@@ -236,7 +235,7 @@ def _snapshot_from_rest(
         database_id=database_id,
         node_id=payload.get("node_id"),
         full_name=full_name,
-        previous_names=_merge_previous_names(
+        previous_names=_merged_previous_names(
             prior,
             requested_slug=requested_slug,
             canonical_full_name=full_name,
@@ -253,7 +252,8 @@ def _snapshot_from_rest(
         open_issues=None,
         closed_issues=None,
         commits_4w=None,
-        recent_human_commits=0,
+        # No commit history is sampled over REST, so Bus Factor stays unsampled (None).
+        recent_human_commits=None,
         top_author_share=None,
         unique_human_authors=None,
         commit_window_days=None,
@@ -342,6 +342,11 @@ class GitHubEnrichmentClient:
         self._client = client
         self._token = token or None
         self._now_fn = now_fn or default_now
+
+    @property
+    def token_configured(self) -> bool:
+        """Return whether a GitHub credential is available, without exposing its value."""
+        return bool(self._token)
 
     async def fetch_repositories(
         self,
@@ -437,7 +442,7 @@ class GitHubEnrichmentClient:
         canonical = enriched.get(base.full_name)
         if canonical is None:
             return base, quota
-        canonical.previous_names = _merge_previous_names(
+        canonical.previous_names = _merged_previous_names(
             base,
             requested_slug=base.full_name,
             canonical_full_name=canonical.full_name,
@@ -618,7 +623,7 @@ class GitHubEnrichmentClient:
                     snapshot.full_name, fetched_at, snapshot
                 )
                 if enriched is not None:
-                    enriched.previous_names = _merge_previous_names(
+                    enriched.previous_names = _merged_previous_names(
                         snapshot,
                         requested_slug=snapshot.full_name,
                         canonical_full_name=enriched.full_name,

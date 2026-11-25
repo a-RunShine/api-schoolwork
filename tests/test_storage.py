@@ -236,3 +236,69 @@ def test_scan_result_json_is_queryable_sqlite(tmp_path) -> None:
         ).fetchone()
     assert row[0] == "package.json"
     assert json.loads(row[1])["scan_id"] == "scan-1"
+
+def test_unsampled_human_commit_count_round_trips_as_none(store: DepPulseStore) -> None:
+    store.upsert_repository(
+        _snapshot(recent_human_commits=None, unique_human_authors=None, top_author_share=None)
+    )
+
+    stored = store.get_repository(301)
+
+    assert stored is not None
+    assert stored.recent_human_commits is None
+    assert stored.unique_human_authors is None
+    assert stored.top_author_share is None
+
+
+
+def test_legacy_not_null_commit_column_is_relaxed_and_unsampled_zero_becomes_null(
+    tmp_path,
+) -> None:
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE repositories (
+                database_id INTEGER PRIMARY KEY,
+                node_id TEXT,
+                full_name TEXT NOT NULL,
+                previous_names_json TEXT NOT NULL DEFAULT '[]',
+                description TEXT,
+                language TEXT,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                pushed_at TEXT,
+                stars INTEGER,
+                forks INTEGER,
+                has_issues_enabled INTEGER NOT NULL DEFAULT 1,
+                open_issues INTEGER,
+                closed_issues INTEGER,
+                commits_4w INTEGER,
+                recent_human_commits INTEGER NOT NULL DEFAULT 0,
+                top_author_share REAL,
+                unique_human_authors INTEGER,
+                commit_window_days REAL,
+                fetched_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO repositories (database_id, full_name, recent_human_commits, "
+            "unique_human_authors, fetched_at) VALUES (7, 'legacy/unsampled', 0, NULL, ?)",
+            (NOW.isoformat(),),
+        )
+        conn.execute(
+            "INSERT INTO repositories (database_id, full_name, recent_human_commits, "
+            "unique_human_authors, top_author_share, fetched_at) "
+            "VALUES (8, 'legacy/measured', 0, 2, 0.5, ?)",
+            (NOW.isoformat(),),
+        )
+
+    store = DepPulseStore(path)
+    store.upsert_repository(
+        _snapshot(database_id=9, full_name="fresh/repo", recent_human_commits=None)
+    )
+
+    assert store.get_repository(7).recent_human_commits is None
+    assert store.get_repository(8).recent_human_commits == 0
+    assert store.get_repository(9).recent_human_commits is None
+

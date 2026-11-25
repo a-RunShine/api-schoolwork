@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Ecosystem = Literal["npm", "pypi", "go"]
 HealthGrade = Literal["良好", "平稳", "偏弱", "停滞"]
-NotAssessableReason = Literal["archived", "no_data"]
+NotAssessableReason = Literal["archived", "no_data", "unsupported_host"]
 RiskFlagCode = Literal[
     "archived",
     "deprecated",
@@ -115,7 +115,7 @@ class RepoSnapshot(BaseModel):
     open_issues: int | None = Field(default=None, ge=0)
     closed_issues: int | None = Field(default=None, ge=0)
     commits_4w: int | None = Field(default=None, ge=0)
-    recent_human_commits: int = Field(default=0, ge=0)
+    recent_human_commits: int | None = Field(default=None, ge=0)
     top_author_share: float | None = Field(default=None, ge=0.0, le=1.0)
     unique_human_authors: int | None = Field(default=None, ge=0)
     commit_window_days: float | None = Field(default=None, ge=0.0)

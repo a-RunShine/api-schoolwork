@@ -13,7 +13,7 @@ import pytest
 
 from deppulse.clients.github import MISSING_TOKEN_REASON, GitHubEnrichmentClient
 from deppulse.clients.mapping import PackageMapperClient
-from deppulse.models import PackageMapping, RepoSnapshot
+from deppulse.models import PackageMapping, QuotaStatus, RepoSnapshot
 from deppulse.service import DepPulseService
 from deppulse.storage import DepPulseStore
 
@@ -708,3 +708,141 @@ def test_render_scan_markdown_includes_summary_table_and_quota(tmp_path) -> None
     assert "authenticated" in markdown
     assert TOKEN not in markdown
     assert markdown.endswith("\n")
+
+
+# ---------------------------------------------------------------------------
+# Non-GitHub hosts are Not Assessable, not Unmapped
+# ---------------------------------------------------------------------------
+
+
+def test_non_github_host_is_not_assessable_with_unsupported_host_reason(tmp_path) -> None:
+    from urllib.parse import unquote
+
+    requests: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requests.append(url)
+        if url.startswith("https://api.deps.dev/"):
+            name = unquote(url.split("/packages/", 1)[1].split("/versions/", 1)[0])
+            if name == "gitlab-lib":
+                return _json_response(
+                    {
+                        "relatedProjects": [
+                            {
+                                "projectKey": {"id": "gitlab.com/group/project"},
+                                "relationType": "SOURCE_REPO",
+                            }
+                        ]
+                    }
+                )
+            return _json_response({}, status=404)
+        return _json_response({}, status=404)
+
+    manifest = json.dumps({"dependencies": {"gitlab-lib": "^1.0.0"}})
+    service, _store = _service(handler, tmp_path)  # type: ignore[arg-type]
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.status == "not_assessable"
+    assert item.verdict is not None
+    assert item.verdict.assessable is False
+    assert item.verdict.reason == "unsupported_host"
+    assert item.verdict.score is None
+    assert item.error == "仓库托管于 gitlab.com，当前仅支持 GitHub 仓库健康度取数"
+    assert item.repository is None
+    assert scan.unmapped_count == 0
+    assert scan.not_assessable_count == 1
+    assert not any("/graphql" in url for url in requests)
+
+
+def test_package_without_repository_remains_unmapped(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"golang.org/x/net": "v0.30.0"}})
+    handler = Upstream(deps={"golang.org/x/net": None})
+    service, _store = _service(handler, tmp_path)
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.status == "unmapped"
+    assert item.verdict is None
+    assert item.error is None
+
+
+# ---------------------------------------------------------------------------
+# Bus Factor export cell distinguishes unsampled data
+# ---------------------------------------------------------------------------
+
+
+def test_markdown_bus_factor_cell_reports_unsampled_instead_of_zero(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(
+        deps={"request": "request/request"},
+        repos={"request/request": _graphql_repo(10101, "request/request")},
+        rest_payloads={
+            10101: {
+                "id": 10101,
+                "full_name": "request/request",
+                "pushed_at": "2026-11-24T00:00:00Z",
+                "archived": False,
+                "has_issues": True,
+            }
+        },
+    )
+    service, store = _service(handler, tmp_path)
+    store.upsert_repository(_snapshot(10101, "request/request", recent_human_commits=None))
+
+    scan = run(service.analyze_manifest(manifest))
+    markdown = service.render_scan_markdown(scan)
+
+    assert "未采样" in markdown
+    assert "0 位 / -" not in markdown
+
+
+def test_markdown_uses_quota_exhausted_terminology_not_rate_limit(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(
+        deps={"request": "request/request"},
+        repos={"request/request": _graphql_repo(10101, "request/request")},
+    )
+    service, _store = _service(handler, tmp_path)
+
+    scan = run(service.analyze_manifest(manifest))
+    markdown = service.render_scan_markdown(scan)
+
+    assert "是否触发配额耗尽" in markdown
+    assert "限流" not in markdown
+
+
+
+def test_service_reads_public_token_configured_property_not_private_token(
+    tmp_path,
+) -> None:
+    handler = Upstream(
+        deps={"request": "request/request"},
+        repos={"request/request": _graphql_repo(10101, "request/request")},
+    )
+    store = DepPulseStore(tmp_path / "cache.db")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    class _TokenFlagOnly:
+        """Expose only the public token flag; no private _token attribute exists."""
+
+        token_configured = True
+
+        async def fetch_repositories(self, *_args, **_kwargs):
+            return {}, QuotaStatus(token_configured=True, mode="authenticated"), {}
+
+    service = DepPulseService(
+        store,
+        PackageMapperClient(client, now_fn=lambda: FIXED_NOW),
+        _TokenFlagOnly(),  # type: ignore[arg-type]
+        now_fn=lambda: FIXED_NOW,
+    )
+
+    quota = service._base_quota()  # noqa: SLF001 - asserts the public-flag wiring
+
+    assert quota.token_configured is True
+    assert quota.mode == "authenticated"
+

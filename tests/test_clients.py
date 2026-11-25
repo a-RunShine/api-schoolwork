@@ -853,3 +853,288 @@ def test_github_fetch_repository_by_id_uses_rest_then_graphql() -> None:
     assert snapshot.full_name == "facebook/react"
     assert snapshot.commits_4w == 12
     assert quota.token_configured is True
+
+
+# --------------------------------------------------------------------------
+# deps.dev pinned-version 404 fallback + conditional registry fallback
+# --------------------------------------------------------------------------
+
+
+def test_deps_dev_pinned_version_404_falls_back_to_default_version() -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen_urls.append(url)
+        if url.startswith("https://registry.npmjs.org/"):
+            return _json_response({}, status=404)
+        if url.endswith("/packages/left-pad/versions/9.9.9"):
+            return _json_response({}, status=404)
+        if url.endswith("/packages/left-pad"):
+            return _json_response(
+                {
+                    "versions": [
+                        {"versionKey": {"version": "1.0.0"}, "isDefault": False},
+                        {"versionKey": {"version": "1.3.0"}, "isDefault": True},
+                    ]
+                }
+            )
+        if url.endswith("/packages/left-pad/versions/1.3.0"):
+            return _json_response(
+                {
+                    "relatedProjects": [
+                        {
+                            "projectKey": {"id": "github.com/stevemao/left-pad"},
+                            "relationType": "SOURCE_REPO",
+                        }
+                    ]
+                }
+            )
+        return _json_response({}, status=404)
+
+    async def scenario():
+        mapper = _mapper(handler)
+        async with mapper._client:  # noqa: SLF001
+            return await mapper.resolve(
+                PackageRef(ecosystem="npm", name="left-pad", version="9.9.9")
+            )
+
+    mapping = run(scenario())
+
+    assert seen_urls[0].endswith("/packages/left-pad/versions/9.9.9")
+    assert seen_urls[1].endswith("/packages/left-pad")
+    assert seen_urls[2].endswith("/packages/left-pad/versions/1.3.0")
+    assert (mapping.repo_host, mapping.repo_full_name) == (
+        "github.com",
+        "stevemao/left-pad",
+    )
+    assert mapping.source == "deps.dev"
+
+
+def test_npm_pinned_version_404_falls_back_to_latest() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.deps.dev"):
+            return _json_response({}, status=404)
+        seen.append(url)
+        if url.endswith("/left-pad/9.9.9"):
+            return _json_response({}, status=404)
+        return _json_response({"repository": "github:stevemao/left-pad"})
+
+    async def scenario():
+        mapper = _mapper(handler)
+        async with mapper._client:  # noqa: SLF001
+            return await mapper.resolve(
+                PackageRef(ecosystem="npm", name="left-pad", version="9.9.9")
+            )
+
+    mapping = run(scenario())
+
+    assert seen == [
+        "https://registry.npmjs.org/left-pad/9.9.9",
+        "https://registry.npmjs.org/left-pad/latest",
+    ]
+    assert mapping.repo_full_name == "stevemao/left-pad"
+
+
+def test_pypi_pinned_version_404_falls_back_to_project_json() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.startswith("https://api.deps.dev"):
+            return _json_response({}, status=404)
+        seen.append(url)
+        if url.endswith("/pypi/flask/9.9.9/json"):
+            return _json_response({}, status=404)
+        return _json_response(
+            {"info": {"project_urls": {"Repository": "https://github.com/pallets/flask"}}}
+        )
+
+    async def scenario():
+        mapper = _mapper(handler)
+        async with mapper._client:  # noqa: SLF001
+            return await mapper.resolve(
+                PackageRef(ecosystem="pypi", name="flask", version="9.9.9")
+            )
+
+    mapping = run(scenario())
+
+    assert seen == [
+        "https://pypi.org/pypi/flask/9.9.9/json",
+        "https://pypi.org/pypi/flask/json",
+    ]
+    assert mapping.repo_full_name == "pallets/flask"
+
+
+def test_healthy_deps_dev_hit_skips_npm_registry_call() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        return _json_response(
+            {
+                "relatedProjects": [
+                    {
+                        "projectKey": {"id": "github.com/pallets/flask"},
+                        "relationType": "SOURCE_REPO",
+                    }
+                ]
+            }
+        )
+
+    async def scenario():
+        mapper = _mapper(handler)
+        async with mapper._client:  # noqa: SLF001
+            return await mapper.resolve(
+                PackageRef(ecosystem="npm", name="flask-like", version="1.0.0")
+            )
+
+    mapping = run(scenario())
+
+    assert seen == [
+        "https://api.deps.dev/v3/systems/NPM/packages/flask-like/versions/1.0.0"
+    ]
+    assert mapping.repo_full_name == "pallets/flask"
+
+
+def test_healthy_deps_dev_hit_skips_pypi_registry_unless_deprecated() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if url.startswith("https://pypi.org"):
+            return _json_response({}, status=404)
+        return _json_response(
+            {
+                "relatedProjects": [
+                    {
+                        "projectKey": {"id": "github.com/psf/requests"},
+                        "relationType": "SOURCE_REPO",
+                    }
+                ],
+                "isDeprecated": True,
+                "deprecatedReason": "use httpx",
+            }
+        )
+
+    async def scenario():
+        mapper = _mapper(handler)
+        async with mapper._client:  # noqa: SLF001
+            return await mapper.resolve(
+                PackageRef(ecosystem="pypi", name="requests", version="2.32.0")
+            )
+
+    mapping = run(scenario())
+
+    # deps.dev hit is reused; PyPI is still consulted because the package is deprecated,
+    # and the pinned release 404 falls back to the project-level payload.
+    assert seen == [
+        "https://api.deps.dev/v3/systems/PYPI/packages/requests/versions/2.32.0",
+        "https://pypi.org/pypi/requests/2.32.0/json",
+        "https://pypi.org/pypi/requests/json",
+    ]
+    assert mapping.repo_full_name == "psf/requests"
+    assert mapping.is_deprecated is True
+    assert mapping.deprecated_reason == "use httpx"
+
+
+def test_non_github_host_is_kept_distinct_from_github() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).startswith("https://api.deps.dev"):
+            return _json_response(
+                {
+                    "relatedProjects": [
+                        {
+                            "projectKey": {"id": "gitlab.com/gitlab-org/gitlab"},
+                            "relationType": "SOURCE_REPO",
+                        }
+                    ]
+                }
+            )
+        return _json_response({}, status=404)
+
+    async def scenario():
+        mapper = _mapper(handler)
+        async with mapper._client:  # noqa: SLF001
+            return await mapper.resolve(
+                PackageRef(ecosystem="pypi", name="gitlab-lib", version="1.0.0")
+            )
+
+    mapping = run(scenario())
+
+    assert mapping.repo_host == "gitlab.com"
+    assert mapping.repo_full_name == "gitlab-org/gitlab"
+    assert mapping.repo_host != "github.com"
+
+
+# --------------------------------------------------------------------------
+# Missing Bus Factor samples stay None
+# --------------------------------------------------------------------------
+
+
+def test_rest_snapshot_records_missing_commit_sample_as_none() -> None:
+    handler = _redirect_handler({})
+
+    async def scenario():
+        enricher = _enricher(handler)
+        async with enricher._client:  # noqa: SLF001
+            return await enricher.fetch_repositories(["facebook/react"])
+
+    snapshots, _, _ = run(scenario())
+
+    snapshot = snapshots["facebook/react"]
+    assert snapshot.recent_human_commits is None
+    assert snapshot.unique_human_authors is None
+
+
+def test_graphql_snapshot_without_history_keeps_commit_sample_none() -> None:
+    repo = _graphql_repo(777, "acme/no-history")
+    repo["recentHistory"] = {"defaultBranchRef": None}
+    handler = _graphql_handler({"acme/no-history": repo})
+
+    async def scenario():
+        enricher = _enricher(handler)
+        async with enricher._client:  # noqa: SLF001
+            return await enricher.fetch_repositories(["acme/no-history"])
+
+    snapshots, _, _ = run(scenario())
+
+    snapshot = snapshots["acme/no-history"]
+    assert snapshot.recent_human_commits is None
+    assert snapshot.top_author_share is None
+
+
+def test_graphql_snapshot_with_history_keeps_measured_count() -> None:
+    nodes = [
+        _commit("alice", "alice@example.com", "Alice", "2026-11-01T00:00:00Z"),
+        _commit("bob", "bob@example.com", "Bob", "2026-11-02T00:00:00Z"),
+    ]
+    handler = _graphql_handler(
+        {"acme/history": _graphql_repo(778, "acme/history", nodes=nodes)}
+    )
+
+    async def scenario():
+        enricher = _enricher(handler)
+        async with enricher._client:  # noqa: SLF001
+            return await enricher.fetch_repositories(["acme/history"])
+
+    snapshots, _, _ = run(scenario())
+
+    assert snapshots["acme/history"].recent_human_commits == 2
+
+
+def test_github_client_exposes_token_configured_property() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _json_response({"data": {}})
+
+    with_token = _enricher(handler, token=TOKEN)
+    without_token = _enricher(handler, token=None)
+
+    assert with_token.token_configured is True
+    assert without_token.token_configured is False
+

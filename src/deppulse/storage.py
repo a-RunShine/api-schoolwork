@@ -7,7 +7,7 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from deppulse.models import (
@@ -16,6 +16,7 @@ from deppulse.models import (
     PackageMapping,
     RepoSnapshot,
 )
+from deppulse.utils import default_now, ensure_utc, merge_previous_names
 
 DEFAULT_MAPPING_TTL_SECONDS = 24 * 60 * 60
 DEFAULT_REPOSITORY_TTL_SECONDS = 6 * 60 * 60
@@ -57,7 +58,7 @@ CREATE TABLE IF NOT EXISTS repositories (
     open_issues INTEGER,
     closed_issues INTEGER,
     commits_4w INTEGER,
-    recent_human_commits INTEGER NOT NULL DEFAULT 0,
+    recent_human_commits INTEGER,
     top_author_share REAL,
     unique_human_authors INTEGER,
     commit_window_days REAL,
@@ -84,15 +85,45 @@ CREATE TABLE IF NOT EXISTS manifest_scans (
 """
 
 
-def _ensure_utc(value: datetime) -> datetime:
-    """Return a timezone-aware UTC datetime, treating naive input as UTC."""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
+_REPOSITORY_COLUMNS = (
+    "database_id, node_id, full_name, previous_names_json, description, language, "
+    "is_archived, pushed_at, stars, forks, has_issues_enabled, open_issues, closed_issues, "
+    "commits_4w, recent_human_commits, top_author_share, unique_human_authors, "
+    "commit_window_days, fetched_at"
+)
+
+
+def _relax_human_commits_nullable(conn: sqlite3.Connection) -> None:
+    """Rebuild a legacy repositories table whose commit sample column forbade NULL.
+
+    Older caches declared `recent_human_commits INTEGER NOT NULL DEFAULT 0`, which would
+    reject the `None` that means "no commit history was sampled". Rows are preserved as-is;
+    they age out of the repository TTL and are refetched with accurate sampling state.
+    """
+    columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(repositories)")}
+    column = columns.get("recent_human_commits")
+    if column is None or not column["notnull"]:
+        return
+    conn.execute("DROP INDEX IF EXISTS idx_repositories_full_name")
+    conn.execute("ALTER TABLE repositories RENAME TO repositories_legacy")
+    conn.executescript(_SCHEMA)
+    conn.execute(
+        "INSERT INTO repositories (" + _REPOSITORY_COLUMNS + ") "
+        "SELECT "
+        "database_id, node_id, full_name, previous_names_json, description, language, "
+        "is_archived, pushed_at, stars, forks, has_issues_enabled, open_issues, closed_issues, "
+        "commits_4w, "
+        # A legacy 0 with no author sample is the old "unsampled" coercion, not a measurement.
+        "CASE WHEN recent_human_commits = 0 AND unique_human_authors IS NULL "
+        "THEN NULL ELSE recent_human_commits END, "
+        "top_author_share, unique_human_authors, commit_window_days, fetched_at "
+        "FROM repositories_legacy"
+    )
+    conn.execute("DROP TABLE repositories_legacy")
 
 
 def _iso(value: datetime) -> str:
-    return _ensure_utc(value).isoformat()
+    return ensure_utc(value).isoformat()
 
 
 def _parse_iso(value: str) -> datetime:
@@ -101,7 +132,7 @@ def _parse_iso(value: str) -> datetime:
 
 def is_fresh(fetched_at: datetime, ttl_seconds: int, now: datetime) -> bool:
     """Return True when a cached timestamp is still inside its TTL window."""
-    age_seconds = (_ensure_utc(now) - _ensure_utc(fetched_at)).total_seconds()
+    age_seconds = (ensure_utc(now) - ensure_utc(fetched_at)).total_seconds()
     return age_seconds <= ttl_seconds
 
 
@@ -141,6 +172,7 @@ class DepPulseStore:
     def _initialize(self) -> None:
         with self.connect() as conn:
             conn.executescript(_SCHEMA)
+            _relax_human_commits_nullable(conn)
 
     def health_check(self) -> bool:
         """Return True when the database answers a trivial query."""
@@ -240,7 +272,9 @@ class DepPulseStore:
         self, mapping: PackageMapping, *, now: datetime | None = None
     ) -> bool:
         """Return True when a mapping is within the configured mapping TTL."""
-        return is_fresh(mapping.fetched_at, self.mapping_ttl_seconds, now or datetime.now(UTC))
+        return is_fresh(
+            mapping.fetched_at, self.mapping_ttl_seconds, now or default_now()
+        )
 
     def mapping_is_fresh_by_key(
         self, ecosystem: str, name: str, version_key: str = "", *, now: datetime | None = None
@@ -258,7 +292,7 @@ class DepPulseStore:
                 "SELECT full_name, previous_names_json FROM repositories WHERE database_id = ?",
                 (snapshot.database_id,),
             ).fetchone()
-            previous_names = _merge_previous_names(row, snapshot)
+            previous_names = _merged_previous_names(row, snapshot)
             stored = snapshot.model_copy(update={"previous_names": previous_names})
             conn.execute(
                 """
@@ -342,7 +376,7 @@ class DepPulseStore:
     ) -> bool:
         """Return True when a snapshot is within the configured repository TTL."""
         return is_fresh(
-            snapshot.fetched_at, self.repository_ttl_seconds, now or datetime.now(UTC)
+            snapshot.fetched_at, self.repository_ttl_seconds, now or default_now()
         )
 
     # -- manifest scans ---------------------------------------------------
@@ -432,23 +466,22 @@ class DepPulseStore:
         ]
 
 
-def _merge_previous_names(row: sqlite3.Row | None, snapshot: RepoSnapshot) -> list[str]:
+def _merged_previous_names(row: sqlite3.Row | None, snapshot: RepoSnapshot) -> list[str]:
     """Preserve historical names while appending a rename exactly once."""
-    existing: list[str] = json.loads(row["previous_names_json"]) if row is not None else []
-    old_full_name = row["full_name"] if row is not None else None
-    candidates = [*existing, *snapshot.previous_names]
-    if old_full_name is not None and old_full_name != snapshot.full_name:
-        candidates.append(old_full_name)
-
-    merged: list[str] = []
-    seen = {snapshot.full_name.lower()}
-    for name in candidates:
-        key = name.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        merged.append(name)
-    return merged
+    if row is None:
+        return merge_previous_names(
+            snapshot.previous_names, current_full_name=snapshot.full_name
+        )
+    existing: list[str] = json.loads(row["previous_names_json"])
+    old_full_name = row["full_name"]
+    extra: list[str] = list(snapshot.previous_names)
+    if isinstance(old_full_name, str) and old_full_name:
+        extra.append(old_full_name)
+    return merge_previous_names(
+        existing,
+        current_full_name=snapshot.full_name,
+        extra_names=extra,
+    )
 
 
 def _snapshot_from_row(row: sqlite3.Row) -> RepoSnapshot:

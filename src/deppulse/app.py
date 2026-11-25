@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -28,6 +28,7 @@ from deppulse.models import (
 )
 from deppulse.service import DepPulseService
 from deppulse.storage import DepPulseStore
+from deppulse.utils import default_now
 
 APP_VERSION = "0.1.0"
 
@@ -42,11 +43,6 @@ _INVALID_MANIFEST = "invalid_manifest"
 _INVALID_PACKAGES = "invalid_packages"
 
 _DEFAULT_TIMEOUT_SECONDS = 20.0
-
-
-def _default_now() -> datetime:
-    """Return the current timezone-aware UTC timestamp."""
-    return datetime.now(UTC)
 
 
 def _resolve_token(token: str | None) -> str | None:
@@ -177,7 +173,7 @@ def create_app(
 ) -> FastAPI:
     """Create the DepPulse FastAPI app with an injected store, token, and HTTP client."""
     resolved_token = _resolve_token(token)
-    clock = now_fn or _default_now
+    clock = now_fn or default_now
     store = DepPulseStore(db_path)
 
     @asynccontextmanager
