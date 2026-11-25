@@ -1,0 +1,35 @@
+# macOS & editor
+.DS_Store
+**/.DS_Store
+
+# Python & uv
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local SQLite & env
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+
+# Coursework intermediate render / QA artifacts
+build/prev/
+build/prev2/
+build/prev3/
+build/prevm/
+build/qa/
+build/qa2/
+build/qa3/
+build/qa3b/
+build/shots/_parts/
+build/stage/
+
+# Local agent scratch & ticket workspace
+.scratch/

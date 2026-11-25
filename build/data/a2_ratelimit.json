@@ -1,0 +1,165 @@
+{
+  "kind": "ratelimit_compare",
+  "sent_at": "2026-11-01 19:06:55-0800",
+  "unauth": {
+    "status_line": "HTTP/1.1 200 OK",
+    "response_headers": [
+      "Content-Type: application/json; charset=utf-8",
+      "Content-Length: 681",
+      "X-RateLimit-Limit: 60",
+      "X-RateLimit-Remaining: 35",
+      "X-RateLimit-Used: 25",
+      "X-RateLimit-Resource: core",
+      "X-RateLimit-Reset: 1793592374",
+      "Access-Control-Allow-Origin: *",
+      "Cache-Control: no-cache",
+      "X-Frame-Options: deny",
+      "X-GitHub-Media-Type: github.v3; format=json",
+      "X-GitHub-Request-Id: 8F7C:244B6C:349BB4:AB4467:6AE7FE50"
+    ],
+    "resources": {
+      "code_search": {
+        "limit": 60,
+        "remaining": 35,
+        "reset": 1793592374,
+        "used": 25
+      },
+      "core": {
+        "limit": 60,
+        "remaining": 35,
+        "reset": 1793592374,
+        "used": 25
+      },
+      "graphql": {
+        "limit": 0,
+        "remaining": 0,
+        "reset": 1793592416,
+        "used": 0
+      },
+      "integration_manifest": {
+        "limit": 5000,
+        "remaining": 5000,
+        "reset": 1793592416,
+        "used": 0
+      },
+      "search": {
+        "limit": 10,
+        "remaining": 10,
+        "reset": 1793588876,
+        "used": 0
+      }
+    }
+  },
+  "auth": {
+    "status_line": "HTTP/1.1 200 OK",
+    "response_headers": [
+      "Content-Type: application/json; charset=utf-8",
+      "Content-Length: 1919",
+      "Cache-Control: no-cache",
+      "X-OAuth-Scopes: gist, read:org, repo, workflow",
+      "X-GitHub-Media-Type: github.v3; format=json",
+      "X-RateLimit-Limit: 5000",
+      "X-RateLimit-Remaining: 4959",
+      "X-RateLimit-Reset: 1793590110",
+      "X-RateLimit-Used: 41",
+      "X-RateLimit-Resource: core",
+      "Access-Control-Allow-Origin: *",
+      "Strict-Transport-Security: max-age=31536000; includeSubdomains; preload",
+      "X-Frame-Options: deny",
+      "Vary: Accept-Encoding, Accept, X-Requested-With",
+      "X-GitHub-Request-Id: 8FA4:1AA14F:33DA0F:A99A45:6AE7FE51"
+    ],
+    "resources": {
+      "core": {
+        "limit": 5000,
+        "used": 41,
+        "remaining": 4959,
+        "reset": 1793590110
+      },
+      "search": {
+        "limit": 30,
+        "used": 0,
+        "remaining": 30,
+        "reset": 1793588877
+      },
+      "graphql": {
+        "limit": 5000,
+        "used": 0,
+        "remaining": 5000,
+        "reset": 1793592417
+      },
+      "integration_manifest": {
+        "limit": 5000,
+        "used": 0,
+        "remaining": 5000,
+        "reset": 1793592417
+      },
+      "source_import": {
+        "limit": 100,
+        "used": 0,
+        "remaining": 100,
+        "reset": 1793588877
+      },
+      "code_scanning_autofix": {
+        "limit": 10,
+        "used": 0,
+        "remaining": 10,
+        "reset": 1793588877
+      },
+      "actions_runner_registration": {
+        "limit": 10000,
+        "used": 0,
+        "remaining": 10000,
+        "reset": 1793592417
+      },
+      "scim": {
+        "limit": 15000,
+        "used": 0,
+        "remaining": 15000,
+        "reset": 1793592417
+      },
+      "dependency_snapshots": {
+        "limit": 100,
+        "used": 0,
+        "remaining": 100,
+        "reset": 1793588877
+      },
+      "dependency_sbom": {
+        "limit": 100,
+        "used": 0,
+        "remaining": 100,
+        "reset": 1793588877
+      },
+      "audit_log": {
+        "limit": 1750,
+        "used": 0,
+        "remaining": 1750,
+        "reset": 1793592417
+      },
+      "audit_log_streaming": {
+        "limit": 15,
+        "used": 0,
+        "remaining": 15,
+        "reset": 1793592417
+      },
+      "code_search": {
+        "limit": 10,
+        "used": 0,
+        "remaining": 10,
+        "reset": 1793588877
+      },
+      "copilot_usage_records": {
+        "limit": 1750,
+        "used": 0,
+        "remaining": 1750,
+        "reset": 1793592417
+      },
+      "enterprise_token_inventory": {
+        "limit": 1750,
+        "used": 0,
+        "remaining": 1750,
+        "reset": 1793592417
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "probed_at": "2026-11-01 22:12:12-0800",
+  "repos": [
+    {
+      "repo": "public-apis/public-apis",
+      "open_issues_count": 2515,
+      "open_issue": 64,
+      "closed_issue": 917,
+      "open_pr": 2451,
+      "closure_rate": 93.5,
+      "stargazers_count": 494937
+    },
+    {
+      "repo": "microsoft/vscode",
+      "open_issues_count": 22010,
+      "open_issue": 18931,
+      "closed_issue": 238830,
+      "open_pr": 3074,
+      "closure_rate": 92.7,
+      "stargazers_count": 194468
+    }
+  ]
+}
