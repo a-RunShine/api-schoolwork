@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -57,9 +57,17 @@ _REPO_FIELDS = """
 """
 
 
+SINCE_4W_DAYS = 28
+
+
 def default_now() -> datetime:
     """Return the current timezone-aware UTC timestamp."""
     return datetime.now(UTC)
+
+
+def _since4w(fetched_at: datetime) -> str:
+    """Render the GraphQL GitTimestamp for the four-week commit window."""
+    return (fetched_at - timedelta(days=SINCE_4W_DAYS)).isoformat().replace("+00:00", "Z")
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -240,7 +248,9 @@ def _snapshot_from_rest(
         stars=payload.get("stargazers_count"),
         forks=payload.get("forks_count"),
         has_issues_enabled=has_issues,
-        open_issues=payload.get("open_issues_count") if has_issues else None,
+        # ADR-0002 / CODING_STANDARDS: open_issues_count mixes pull requests, so the
+        # REST fallback must stay null until GraphQL supplies PR-excluded counts.
+        open_issues=None,
         closed_issues=None,
         commits_4w=None,
         recent_human_commits=0,
@@ -445,7 +455,7 @@ class GitHubEnrichmentClient:
             GITHUB_GRAPHQL_URL,
             json_body={
                 "query": _render_query(chunk),
-                "variables": {"since4w": fetched_at.isoformat().replace("+00:00", "Z")},
+                "variables": {"since4w": _since4w(fetched_at)},
             },
         )
         if response is None:
@@ -534,6 +544,39 @@ class GitHubEnrichmentClient:
         }
         return snapshots, redirects, quota
 
+    async def _fetch_single_graphql(
+        self,
+        canonical_slug: str,
+        fetched_at: datetime,
+        prior: RepoSnapshot | None,
+    ) -> RepoSnapshot | None:
+        """Fetch one canonical slug via GraphQL; never recurses into REST recovery."""
+        response = await self._request(
+            "POST",
+            GITHUB_GRAPHQL_URL,
+            json_body={
+                "query": _render_query([canonical_slug]),
+                "variables": {"since4w": _since4w(fetched_at)},
+            },
+        )
+        if response is None or response.status_code != 200:
+            return None
+        payload = self._json(response)
+        if not isinstance(payload, dict):
+            return None
+        if _is_rate_limit_error(payload.get("errors")):
+            return None
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return None
+        node = data.get("r0")
+        if not isinstance(node, dict):
+            return None
+        canonical = str(node.get("nameWithOwner") or "")
+        if canonical.lower() != canonical_slug.lower():
+            return None
+        return _snapshot_from_graphql(node, canonical_slug, fetched_at, prior)
+
     async def _recover_via_rest(
         self,
         slug: str,
@@ -570,6 +613,17 @@ class GitHubEnrichmentClient:
             )
             if snapshot is None:
                 return None, None
+            if snapshot.full_name.lower() != slug.lower():
+                enriched = await self._fetch_single_graphql(
+                    snapshot.full_name, fetched_at, snapshot
+                )
+                if enriched is not None:
+                    enriched.previous_names = _merge_previous_names(
+                        snapshot,
+                        requested_slug=snapshot.full_name,
+                        canonical_full_name=enriched.full_name,
+                    )
+                    return enriched, enriched.full_name
             return snapshot, snapshot.full_name
 
         if response.status_code != 200:
