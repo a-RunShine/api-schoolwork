@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -570,6 +570,8 @@ def test_github_graphql_batches_chunks_of_ten_to_fifteen() -> None:
 
     assert 10 <= BATCH_SIZE <= 15
     assert len(handler.calls) == 3  # type: ignore[attr-defined]
+    since4w = handler.calls[0]["variables"]["since4w"]  # type: ignore[attr-defined]
+    assert since4w == (FIXED_NOW - timedelta(days=28)).isoformat().replace("+00:00", "Z")
     counts = [len(ALIAS_RE.findall(call["query"])) for call in handler.calls]  # type: ignore[attr-defined]
     assert counts == [BATCH_SIZE, BATCH_SIZE, 27 - 2 * BATCH_SIZE]
     assert len(snapshots) == 27
@@ -635,11 +637,13 @@ def test_github_graphql_computes_bus_factor_from_recent_history() -> None:
     assert snapshot.language == "Python"
 
 
-def test_github_301_transfer_records_previous_names() -> None:
+def _redirect_handler(graphql_repos: dict[str, dict]):
+    """Serve a 301 for facebook/react plus an optional GraphQL canonical target."""
+    graphql = _graphql_handler(graphql_repos)
+
     def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if url.endswith("/graphql"):
-            return _graphql_handler({})(request)
+        if request.url.path.endswith("/graphql"):
+            return graphql(request)
         if request.url.path == "/repos/facebook/react":
             return httpx.Response(
                 301,
@@ -663,6 +667,25 @@ def test_github_301_transfer_records_previous_names() -> None:
             )
         return _json_response({}, status=404)
 
+    return handler
+
+
+def test_github_301_transfer_records_previous_names_and_reenriches_graphql() -> None:
+    handler = _redirect_handler(
+        {
+            "react/react": _graphql_repo(
+                10270250,
+                "react/react",
+                open_issues=42,
+                closed_issues=500,
+                commits_4w=77,
+                nodes=[
+                    _commit("alice", "alice@example.com", "Alice", "2026-11-01T00:00:00Z"),
+                    _commit("alice", "alice@example.com", "Alice", "2026-11-02T00:00:00Z"),
+                ],
+            )
+        }
+    )
     existing = {
         "old/react": RepoSnapshot(
             database_id=10270250,
@@ -690,7 +713,29 @@ def test_github_301_transfer_records_previous_names() -> None:
         "facebook/react",
     ]
     assert redirects == {"facebook/react": "react/react"}
-    assert snapshot.open_issues == 900
+    assert snapshot.open_issues == 42
+    assert snapshot.closed_issues == 500
+    assert snapshot.commits_4w == 77
+    assert snapshot.recent_human_commits == 2
+    assert snapshot.top_author_share == 1.0
+
+
+def test_github_301_transfer_falls_back_to_null_issues_without_graphql() -> None:
+    handler = _redirect_handler({})
+
+    async def scenario():
+        enricher = _enricher(handler)
+        async with enricher._client:  # noqa: SLF001
+            return await enricher.fetch_repositories(["facebook/react"])
+
+    snapshots, _, redirects = run(scenario())
+
+    snapshot = snapshots["facebook/react"]
+    assert snapshot.full_name == "react/react"
+    assert snapshot.previous_names == ["facebook/react"]
+    assert redirects == {"facebook/react": "react/react"}
+    # open_issues_count (900) mixes PRs, so it must never leak into open_issues.
+    assert snapshot.open_issues is None
     assert snapshot.closed_issues is None
 
 
