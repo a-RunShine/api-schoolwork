@@ -384,3 +384,45 @@ def test_workflow_example_is_valid_and_lean() -> None:
     assert "webhook" not in text.lower()
     # Tabs would be invalid YAML indentation.
     assert "\t" not in text
+
+
+# ---------------------------------------------------------------------------
+# Console rendering regressions (Unsampled Bus Factor, unsupported host, wording)
+# ---------------------------------------------------------------------------
+
+
+def test_index_renders_unsampled_bus_factor_instead_of_zero() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    # Both renderDetail and renderCompare must guard on a missing sample.
+    assert html.count("未采样 / 数据不可得") >= 2
+    assert "recent_human_commits === null" in html
+    assert "recent_human_commits === undefined" in html
+    assert "0 次人类提交" not in html
+    assert "— 次人类提交" not in html
+
+
+def test_index_distinguishes_unsupported_host_from_unmapped() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    assert "unsupported_host" in html
+    assert "— 暂不支持" in html
+    assert "当前仅支持 GitHub 仓库" in html
+
+
+def test_index_and_service_use_quota_exhausted_terminology() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    service_source = (REPO_ROOT / "src" / "deppulse" / "service.py").read_text(encoding="utf-8")
+
+    for text in (html, service_source):
+        assert "限流" not in text
+        assert "配额耗尽" in text
+    assert "上游配额耗尽" in html
+
+
+def test_pyproject_declares_deppulse_console_script() -> None:
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+    assert "[project.scripts]" in pyproject
+    assert 'deppulse = "deppulse.cli:main"' in pyproject
+

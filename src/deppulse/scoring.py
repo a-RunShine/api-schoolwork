@@ -3,7 +3,7 @@
 import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from deppulse.models import (
@@ -17,6 +17,7 @@ from deppulse.models import (
     RepoSnapshot,
     RiskFlag,
 )
+from deppulse.utils import ensure_utc
 
 DEFAULT_WEIGHTS = DimensionWeights()
 
@@ -39,12 +40,6 @@ _BUS_FACTOR_MIN_COMMITS = 10
 _BUS_FACTOR_SHARE_THRESHOLD = 0.80
 
 
-def _ensure_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
-
-
 def _round_half_up(value: float) -> int:
     # Match JavaScript Math.round semantics on non-negative normalized values.
     return math.floor(value + 0.5)
@@ -58,14 +53,14 @@ def _parse_commit_datetime(raw: datetime | str | None) -> datetime | None:
     if raw is None:
         return None
     if isinstance(raw, datetime):
-        return _ensure_utc(raw)
+        return ensure_utc(raw)
     text = raw.strip()
     if not text:
         return None
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
-        return _ensure_utc(datetime.fromisoformat(text))
+        return ensure_utc(datetime.fromisoformat(text))
     except ValueError:
         return None
 
@@ -113,7 +108,7 @@ def norm_freshness(pushed_at: datetime | None, assessed_at: datetime) -> int | N
     """Normalize age since pushed_at: 100 within 30 days, linear decay to 0 at 730 days."""
     if pushed_at is None:
         return None
-    days = (_ensure_utc(assessed_at) - _ensure_utc(pushed_at)).total_seconds() / 86400.0
+    days = (ensure_utc(assessed_at) - ensure_utc(pushed_at)).total_seconds() / 86400.0
     if days <= 30.0:
         return 100
     raw = 100.0 - (days - 30.0) * (100.0 / 700.0)
@@ -287,6 +282,7 @@ def evaluate_risk_flags(
 
     if (
         snapshot is not None
+        and snapshot.recent_human_commits is not None
         and snapshot.recent_human_commits >= _BUS_FACTOR_MIN_COMMITS
         and snapshot.top_author_share is not None
         and snapshot.top_author_share >= _BUS_FACTOR_SHARE_THRESHOLD
@@ -322,7 +318,7 @@ def evaluate_risk_flags(
         )
 
     if snapshot is not None and snapshot.pushed_at is not None:
-        pushed_delta = _ensure_utc(assessed_at) - _ensure_utc(snapshot.pushed_at)
+        pushed_delta = ensure_utc(assessed_at) - ensure_utc(snapshot.pushed_at)
         age_days = pushed_delta.total_seconds() / 86400.0
         if age_days > _STALE_DAYS_THRESHOLD:
             flags.append(
@@ -333,7 +329,7 @@ def evaluate_risk_flags(
                     message=f"距离最近一次代码推送已超过 180 天（{int(age_days)} 天）。",
                     evidence={
                         "days_since_push": round(age_days, 1),
-                        "pushed_at": _ensure_utc(snapshot.pushed_at).isoformat(),
+                        "pushed_at": ensure_utc(snapshot.pushed_at).isoformat(),
                     },
                 )
             )
@@ -362,7 +358,7 @@ def evaluate_repo_health(
 ) -> HealthVerdict:
     """Evaluate 4-dimension Health Score, Grade, and independent Risk Flags deterministically."""
     resolved_weights = _resolve_weights(weights)
-    frozen_assessed_at = _ensure_utc(assessed_at)
+    frozen_assessed_at = ensure_utc(assessed_at)
     risk_flags = evaluate_risk_flags(
         snapshot,
         frozen_assessed_at,

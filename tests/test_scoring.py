@@ -398,3 +398,32 @@ def test_risk_flags_emit_independently_without_altering_numeric_score() -> None:
     # Package-level flags still surface even when snapshot is None (Unmapped package)
     unmapped_flags = evaluate_risk_flags(None, ASSESSED_AT, mapping=mapping)
     assert {f.code for f in unmapped_flags} == {"deprecated", "yanked"}
+
+
+def test_bus_factor_flag_requires_measured_human_commit_sample() -> None:
+    measured = _snapshot(
+        full_name="solo/measured",
+        recent_human_commits=10,
+        top_author_share=1.0,
+    )
+    unsampled = _snapshot(
+        full_name="solo/unsampled",
+        recent_human_commits=None,
+        top_author_share=1.0,
+    )
+
+    measured_codes = {f.code for f in evaluate_risk_flags(measured, ASSESSED_AT)}
+    unsampled_codes = {f.code for f in evaluate_risk_flags(unsampled, ASSESSED_AT)}
+
+    assert "bus_factor_1" in measured_codes
+    assert "bus_factor_1" not in unsampled_codes
+
+
+def test_missing_human_commit_sample_is_none_not_zero() -> None:
+    snapshot = _snapshot(full_name="org/unsampled", recent_human_commits=None)
+
+    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+
+    assert verdict.assessable is True
+    assert "bus_factor_1" not in {f.code for f in verdict.risk_flags}
+

@@ -734,7 +734,7 @@ footer .grow { flex: 1 1 auto; }
       authenticated: "已认证",
       unauthenticated: "匿名",
       degraded: "降级",
-      rate_limited: "限流"
+      rate_limited: "配额耗尽"
     }[quota.mode] || quota.mode || "未知";
 
     $("quota-mode").textContent = "配额：" + modeLabel + " · " +
@@ -748,7 +748,7 @@ footer .grow { flex: 1 1 auto; }
     if (quota.degraded_reason) {
       degradedEl.textContent = "降级原因：" + quota.degraded_reason;
     } else if (quota.rate_limited) {
-      degradedEl.textContent = "上游限流中，返回结果可能来自缓存。";
+      degradedEl.textContent = "上游配额耗尽，返回结果可能来自缓存。";
     } else {
       degradedEl.textContent = "无降级";
     }
@@ -828,6 +828,14 @@ footer .grow { flex: 1 1 auto; }
 
   function itemScore(item) {
     var verdict = item.verdict;
+    var mapping = item.mapping || {};
+    if (verdict && verdict.reason === "unsupported_host") {
+      return {
+        text: "— 暂不支持",
+        cls: "na",
+        sub: "仓库托管于 " + (mapping.repo_host || "非 GitHub 平台") + "，当前仅支持 GitHub 仓库"
+      };
+    }
     if (item.status === "unmapped") {
       return { text: "未映射", cls: "na", sub: "包无公开仓库映射" };
     }
@@ -841,7 +849,9 @@ footer .grow { flex: 1 1 auto; }
       return {
         text: "— 不可评估",
         cls: "na",
-        sub: verdict.reason === "archived" ? "仓库已归档" : "快照数据不足"
+        sub: verdict.reason === "archived"
+          ? "仓库已归档"
+          : (verdict.reason === "unsupported_host" ? "仓库不在 GitHub 上" : "快照数据不足")
       };
     }
     return {
@@ -873,6 +883,11 @@ footer .grow { flex: 1 1 auto; }
     var repo = item.repository;
     if (item.status === "unmapped" || !mapping.repo_full_name) {
       return '<span class="badge plain">Unmapped</span>';
+    }
+    if (item.status === "not_assessable" && item.verdict && item.verdict.reason === "unsupported_host") {
+      return '<div class="pkg-name">' + esc(mapping.repo_full_name) + "</div>" +
+        '<div class="pkg-meta">' + esc(mapping.repo_host || "") + " · — 暂不支持</div>" +
+        '<div class="flags" style="margin-top:4px"><span class="badge plain">当前仅支持 GitHub 仓库</span></div>';
     }
     var parts = ['<div class="pkg-name">' + esc(mapping.repo_full_name) + "</div>"];
     var meta = [];
@@ -1039,7 +1054,10 @@ footer .grow { flex: 1 1 auto; }
     var previousNames = repo.previous_names || [];
 
     var facts = [
-      ["Bus Factor 人类提交", num(repo.recent_human_commits)],
+      ["Bus Factor 人类提交",
+        (repo.recent_human_commits === null || repo.recent_human_commits === undefined)
+          ? "未采样 / 数据不可得"
+          : num(repo.recent_human_commits)],
       ["唯一人类作者", num(repo.unique_human_authors)],
       ["首位作者占比", pct(repo.top_author_share)],
       ["近 4 周提交", num(repo.commits_4w)],
@@ -1212,6 +1230,17 @@ footer .grow { flex: 1 1 auto; }
     }
   }
 
+  function compareStatusLabel(item) {
+    var verdict = item.verdict || {};
+    var mapping = item.mapping || {};
+    if (verdict.reason === "unsupported_host") {
+      return "— 暂不支持（" + (mapping.repo_host || "非 GitHub") + "）";
+    }
+    if (item.status === "unmapped") { return "Unmapped"; }
+    if (verdict && !verdict.assessable) { return "Not Assessable"; }
+    return "";
+  }
+
   function compareScoreHtml(item) {
     var score = itemScore(item);
     if (score.cls === "na") {
@@ -1250,10 +1279,14 @@ footer .grow { flex: 1 1 auto; }
           '<div class="cmp-k">' + esc(ECOSYSTEM_LABEL[item.package.ecosystem] || item.package.ecosystem) +
           " · " + esc(item.package.version || "latest") + "</div></div>" +
           '<div class="cmp-section"><div class="cmp-k">Health Score</div>' + compareScoreHtml(item) +
-          '<div class="cmp-k">' + esc(item.status === "unmapped" ? "Unmapped" : (item.verdict && !item.verdict.assessable ? "Not Assessable" : "")) + "</div></div>" +
+          '<div class="cmp-k">' + esc(compareStatusLabel(item)) + "</div></div>" +
           '<div class="cmp-section"><div class="cmp-k">健康画像</div><div class="bars" style="margin-top:5px">' + barRows(profile) + "</div></div>" +
           '<div class="cmp-section"><div class="cmp-k">Bus Factor</div>' +
-          '<div class="cmp-v">' + esc(num(repo.recent_human_commits)) + " 次人类提交 · " +
+          '<div class="cmp-v">' + esc(
+            (repo.recent_human_commits === null || repo.recent_human_commits === undefined)
+              ? "未采样 / 数据不可得"
+              : num(repo.recent_human_commits) + " 次人类提交"
+          ) + " · " +
           esc(num(repo.unique_human_authors)) + " 位作者 · 首位 " + esc(pct(repo.top_author_share)) + "</div></div>" +
           '<div class="cmp-section"><div class="cmp-k">Risk Flags</div><div class="flags" style="margin-top:4px">' +
           (flags.length ? flags.map(flagBadge).join("") : '<span class="badge ok">无</span>') + "</div></div>" +

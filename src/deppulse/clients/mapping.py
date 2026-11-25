@@ -4,30 +4,26 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from deppulse.models import PackageMapping, PackageRef
+from deppulse.utils import default_now
 
 DEPS_DEV_BASE = "https://api.deps.dev/v3"
 NPM_REGISTRY_BASE = "https://registry.npmjs.org"
 PYPI_BASE = "https://pypi.org/pypi"
 
 SYSTEM_BY_ECOSYSTEM: dict[str, str] = {"npm": "NPM", "pypi": "PYPI", "go": "GO"}
-KNOWN_REPO_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
+GITHUB_HOST = "github.com"
 PYPI_URL_KEY_PREFERENCE = ("source", "repository", "sourcecode", "github", "homepage")
 
 _PEP753_SEPARATORS = re.compile(r"[-_. ]+")
 _SCP_LIKE = re.compile(r"^(?:[^@/]+@)?([^:/]+\.[^:/]+):(.+)$")
 _BARE_HOST = re.compile(r"^[\w.-]+\.[a-z]{2,}(?:/|$)", re.IGNORECASE)
-
-
-def default_now() -> datetime:
-    """Return the current timezone-aware UTC timestamp."""
-    return datetime.now(UTC)
 
 
 def _pep753_key(key: str) -> str:
@@ -277,8 +273,14 @@ class PackageMapperClient:
         else:
             source = pkg.ecosystem
 
+        # Registry fallbacks are conditional: a healthy deps.dev hit already carries the
+        # repository identity, so an extra upstream call would only burn quota.
         if pkg.ecosystem == "npm":
-            registry = await self._fetch_npm_registry(pkg)
+            registry = (
+                await self._fetch_npm_registry(pkg)
+                if repo_host is None or deps_data is None
+                else None
+            )
             if registry is not None:
                 repo_url, directory = _extract_npm_repository(registry.get("repository"))
                 if repo_host is None:
@@ -294,7 +296,12 @@ class PackageMapperClient:
                 if deps_data is None:
                     source = "npm"
         elif pkg.ecosystem == "pypi":
-            registry = await self._fetch_pypi_registry(pkg)
+            # PyPI still needs the registry for yanked flags and deprecated package versions.
+            registry = (
+                await self._fetch_pypi_registry(pkg)
+                if repo_host is None or deps_data is None or is_deprecated
+                else None
+            )
             if registry is not None:
                 info = registry.get("info")
                 info = info if isinstance(info, dict) else {}
@@ -343,37 +350,44 @@ class PackageMapperClient:
         if system is None:
             return None
         encoded_name = quote(pkg.name, safe="")
-        version = pkg.version
-        if version is None:
-            package_data = await self._get_json(
-                DEPS_DEV_BASE + "/systems/" + system + "/packages/" + encoded_name
-            )
-            version = _pick_default_version(package_data)
-            if version is None:
-                return None
-        return await self._get_json(
-            DEPS_DEV_BASE
-            + "/systems/"
-            + system
-            + "/packages/"
-            + encoded_name
-            + "/versions/"
-            + quote(version, safe="")
+        versions_base = (
+            DEPS_DEV_BASE + "/systems/" + system + "/packages/" + encoded_name + "/versions/"
         )
+        version = pkg.version
+        if version is not None:
+            data = await self._get_json(versions_base + quote(version, safe=""))
+            if data is not None:
+                return data
+        # A pinned version can be absent from deps.dev (404) even when the package is
+        # known, so fall back to the package's default version before giving up.
+        package_data = await self._get_json(
+            DEPS_DEV_BASE + "/systems/" + system + "/packages/" + encoded_name
+        )
+        default_version = _pick_default_version(package_data)
+        if default_version is None:
+            return None
+        return await self._get_json(versions_base + quote(default_version, safe=""))
 
     async def _fetch_npm_registry(self, pkg: PackageRef) -> dict[str, Any] | None:
+        """Fetch one npm version document, falling back to the package's latest release."""
         version = pkg.version or "latest"
-        return await self._get_json(
+        data = await self._get_json(
             NPM_REGISTRY_BASE + "/" + pkg.name + "/" + quote(version, safe="")
         )
+        if data is None and pkg.version:
+            data = await self._get_json(NPM_REGISTRY_BASE + "/" + pkg.name + "/latest")
+        return data
 
     async def _fetch_pypi_registry(self, pkg: PackageRef) -> dict[str, Any] | None:
+        """Fetch one PyPI release document, falling back to the project-level payload."""
         encoded_name = quote(pkg.name, safe="")
         if pkg.version:
-            url = PYPI_BASE + "/" + encoded_name + "/" + quote(pkg.version, safe="") + "/json"
-        else:
-            url = PYPI_BASE + "/" + encoded_name + "/json"
-        return await self._get_json(url)
+            data = await self._get_json(
+                PYPI_BASE + "/" + encoded_name + "/" + quote(pkg.version, safe="") + "/json"
+            )
+            if data is not None:
+                return data
+        return await self._get_json(PYPI_BASE + "/" + encoded_name + "/json")
 
     async def _get_json(self, url: str) -> dict[str, Any] | None:
         try:
