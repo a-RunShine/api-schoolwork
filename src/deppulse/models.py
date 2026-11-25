@@ -260,6 +260,15 @@ class ManifestScanResult(ManifestScanSummary):
     quota: QuotaStatus | None = None
 
 
+class PackageCompareResponse(BaseModel):
+    """Aligned comparison output for 2-4 candidate packages in one ecosystem."""
+
+    ecosystem: Ecosystem
+    assessed_at: datetime
+    items: list[ManifestItemResult] = Field(default_factory=list)
+    quota: QuotaStatus | None = None
+
+
 class HealthCheckResponse(BaseModel):
     """Service liveness and database health check payload."""
 
