@@ -11,7 +11,8 @@ from typing import Annotated, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from deppulse.clients.github import GitHubEnrichmentClient
 from deppulse.clients.mapping import PackageMapperClient
@@ -29,6 +30,9 @@ from deppulse.service import DepPulseService
 from deppulse.storage import DepPulseStore
 
 APP_VERSION = "0.1.0"
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_FILE = STATIC_DIR / "index.html"
 
 _REPO_NOT_FOUND = "repo_not_found"
 _REPO_NOT_FOUND_MESSAGE = "Repository {database_id} is not cached."
@@ -202,6 +206,22 @@ def create_app(
         else None
     )
 
+    @app.get("/", include_in_schema=False)
+    def console_index() -> Response:
+        """Serve the single-file Web Console shell.
+
+        The console is fully self-contained (inline CSS/JS, inline SVG icons) so it
+        renders offline and never needs a CDN. It reads only public API routes and
+        never receives the server-side GitHub credential.
+        """
+        if not INDEX_FILE.is_file():
+            raise HTTPException(status_code=404, detail="console_not_built")
+        return FileResponse(
+            INDEX_FILE,
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/health", response_model=HealthCheckResponse)
     def health(request: Request) -> HealthCheckResponse:
         current_store: DepPulseStore = request.app.state.store
@@ -332,6 +352,9 @@ def create_app(
     @app.get("/api/quota", response_model=QuotaStatus)
     def get_quota(request: Request) -> QuotaStatus:
         return request.app.state.last_quota
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     return app
 

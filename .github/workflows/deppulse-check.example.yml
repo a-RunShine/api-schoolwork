@@ -1,0 +1,22 @@
+name: DepPulse dependency check (example)
+
+on:
+  pull_request:
+    paths: [package.json, requirements.txt, pyproject.toml, go.mod]
+
+jobs:
+  deppulse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      # No GitHub App or receiver server: the CLI just calls the DepPulse API.
+      - run: pip install "deppulse @ git+https://github.com/your-org/deppulse"
+      - name: Scan changed manifests
+        env: {DEPPULSE_API_URL: "${{ vars.DEPPULSE_API_URL }}"}
+        run: |
+          for f in package.json requirements.txt pyproject.toml go.mod; do
+            [ -f "$f" ] && python -m deppulse.cli "$f" --api-url "$DEPPULSE_API_URL" \
+              --fail-on archived,deprecated,yanked,bus_factor_1
+          done
