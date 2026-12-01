@@ -35,7 +35,10 @@ uv run deppulse path/to/package.json --api-url http://127.0.0.1:8000 --fail-on a
 ```bash
 uv run ruff check src tests
 uv run pytest
+node scripts/check_layout_stability.mjs --serve
 ```
+
+最后一条会自己起服务、用无头 Chrome 把控制台走一遍，检查 16 个关键控件在空态、报错、加载、结果、筛选、历史回看与对比等状态下的坐标是否稳定，坐标有任何漂移就以退出码 1 失败（不加 `--serve` 时连接 `DP_URL`，默认 `http://127.0.0.1:8765/`）。
 
 ### 工程与历史课程目录说明
 

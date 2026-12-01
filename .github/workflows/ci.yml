@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    outputs:
+      # layout-stability 用这个输出决定自己是真跑还是整 job 跳过。
+      chrome: ${{ steps.chrome.outputs.found }}
+      chrome_path: ${{ steps.chrome.outputs.path }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Ubuntu 镜像里 Google Chrome 一般预装，但不假设：先探一次，探不到就让
+      # layout-stability 显示为 skipped，而不是跑一个什么都没检查的绿。
+      - name: Detect Chrome
+        id: chrome
+        run: |
+          set -euo pipefail
+          found=false
+          path=""
+          for candidate in google-chrome google-chrome-stable chromium chromium-browser \
+            /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium \
+            /usr/bin/chromium-browser /opt/google/chrome/google-chrome /snap/bin/chromium; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+              found=true
+              path="$(command -v "$candidate")"
+              break
+            fi
+          done
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+          if [ "$found" = true ]; then
+            echo "Chrome: $path ($("$path" --version 2>/dev/null || echo 'version unknown'))"
+            echo "Chrome found at $path, layout stability check will run." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::No Chrome on this runner. layout-stability will be skipped."
+            echo "Chrome not found on this runner, layout stability check will be skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync
+
+      - name: Ruff
+        run: uv run ruff check src tests
+
+      - name: Pytest
+        run: uv run pytest -q
+
+  layout-stability:
+    name: Layout stability
+    needs: checks
+    if: needs.checks.outputs.chrome == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync
+
+      # 脚本用 Node 内置 WebSocket 直接走 CDP，需要 Node 22+。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # 固定 5 条历史扫描：历史面板的高度取决于记录条数，数据一样比较才有意义。
+      - name: Seed layout database
+        run: node scripts/check_layout_stability.mjs --seed-db "$RUNNER_TEMP/layout.db"
+
+      - name: Start server
+        env:
+          DEPPULSE_DB_PATH: ${{ runner.temp }}/layout.db
+        run: |
+          set -euo pipefail
+          uv run uvicorn deppulse.app:app --host 127.0.0.1 --port 8765 > "$RUNNER_TEMP/server.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8765/api/health >/dev/null; then
+              echo "DepPulse healthy after $attempt attempt(s)."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::DepPulse did not become healthy within 60s"
+          cat "$RUNNER_TEMP/server.log"
+          exit 1
+
+      - name: Check layout stability
+        env:
+          # 连上面刚起的服务；不给 GITHUB_TOKEN，服务以匿名模式运行。
+          DP_URL: http://127.0.0.1:8765/
+          CHROME_PATH: ${{ needs.checks.outputs.chrome_path }}
+        run: node scripts/check_layout_stability.mjs
+
+      - name: Stop server
+        if: always()
+        run: pkill -f "uvicorn deppulse.app:app" || true
