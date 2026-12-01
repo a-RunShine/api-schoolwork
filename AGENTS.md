@@ -7,5 +7,6 @@ Python 3.12 + `FastAPI` + `httpx` + SQLite(WAL)；源码 `src/deppulse/`，测�
 - `docs/DESIGN.md` — 前端设计系统（配色 token、动效、布局稳定性契约）；改 `index.html` 或任何界面时读。
 - `docs/wiki/user-preferences.md` — 用户已确认的产品边界；决定要不要做某功能前读。
 - `docs/specs/deppulse-mvp.md` — MVP 规格；判断功能是否在范围内前读。
+- `docs/CHANGELOG-guardrails.md` — 2026-12 工程守卫建设（CI、设计系统文档、测试重构）的完整记录；追溯某项守卫为何存在时读。
 
 本机已登录 GitHub 账号 `a-RunShine`，要真实上游数据时用 `gh auth token` 取令牌启动服务；令牌不得写入任何文件、不得提交。凭证边界见 `docs/SECURITY.md`。
