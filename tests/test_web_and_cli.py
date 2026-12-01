@@ -23,6 +23,45 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deppulse-check.example.ym
 
 NOW = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
 
+GLOSSARY_PATH = REPO_ROOT / "GLOSSARY.md"
+
+# 这些是界面必须出现的规范术语（GLOSSARY.md 里 **中文名（English）** 的形式）。
+# 新增术语前先确认 UI 真的渲染它：后端标签与纯概念术语列在 UI_GLOSSARY_EXCLUDED 里。
+UI_GLOSSARY_TERMS = (
+    "健康分",
+    "健康画像",
+    "风险标签",
+    "原始指标",
+    "新鲜度",
+    "维护响应",
+    "活跃度",
+    "社区热度",
+    "维护集中度",
+    "未映射",
+    "不可评估",
+    "已归档",
+)
+# 词表里有、但界面不直接显示的概念：健康等级/维度/权重/归一 是后端计算用语，
+# 凭证/占位符/取数/快照 是数据获取概念，包/依赖清单/替代包/仓库/所有者/仓库标识 是
+# 评估对象本身（界面用结构化字段表达），已弃用 只出现在 CLI 输出里。
+UI_GLOSSARY_EXCLUDED = (
+    "健康等级",
+    "维度",
+    "权重",
+    "归一",
+    "凭证",
+    "占位符",
+    "取数",
+    "快照",
+    "已弃用",
+    "包",
+    "依赖清单",
+    "替代包",
+    "仓库",
+    "所有者",
+    "仓库标识",
+)
+
 # ---------------------------------------------------------------------------
 # Web Console shell: GET /
 # ---------------------------------------------------------------------------
@@ -36,6 +75,59 @@ def _console_html() -> str:
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     return response.text
+
+
+def _function_body(html: str, name: str) -> str:
+    """Slice a top-level function body out of the console script by brace matching."""
+    match = re.search(rf"^  function {name}\(", html, re.MULTILINE)
+    assert match is not None, f"missing function {name}()"
+    start = html.index("{", match.start())
+    depth = 0
+    for index in range(start, len(html)):
+        char = html[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start : index + 1]
+    raise AssertionError(f"unbalanced braces in {name}()")
+
+
+def _glossary_chinese_terms() -> list[str]:
+    """Parse GLOSSARY.md for the **中文名（English）** terms."""
+    text = GLOSSARY_PATH.read_text(encoding="utf-8")
+    return re.findall(r"\*\*([^（）*]+)（[A-Za-z][^）]*）\*\*", text)
+
+
+def test_index_uses_glossary_terminology() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    # The term list is sourced from the glossary itself, so adding a term there cannot
+    # silently leave the UI behind. Only the subset the console actually renders is
+    # asserted; parsing failures show up as a missing term rather than a quiet pass.
+    parsed = _glossary_chinese_terms()
+    assert parsed, "GLOSSARY.md should expose at least one **中文名（English）** term"
+    for term in UI_GLOSSARY_TERMS:
+        assert term in parsed, f"{term} is no longer a **中文名（English）** entry in GLOSSARY.md"
+        assert term not in UI_GLOSSARY_EXCLUDED
+        assert term in html, f"界面缺少规范术语：{term}（见 GLOSSARY.md）"
+
+
+def test_index_keeps_chinese_ui_language() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    # Guard against flipping the console to English wholesale. Current count is 631;
+    # the floor leaves room for copy edits while any translation sweep blows past it.
+    chinese = len(re.findall(r"[\u4e00-\u9fff]", html))
+    assert chinese >= 400, f"index.html 只有 {chinese} 个中文字符，界面可能被整体改成英文了"
+
+    # The console's own product nouns. These are not glossary entries (the glossary
+    # covers domain concepts, not UI affordances), but they are fixed vocabulary: if
+    # they turn into "Scan"/"Compare"/"packages", the interface has been translated.
+    # Whole sentences are deliberately not asserted here.
+    for label in ("清单体检", "横向对比", "个包", "个仓库", "项风险"):
+        assert label in html, f"界面缺少中文产品名词：{label}"
 
 
 def test_index_returns_html_with_both_tabs_and_api_paths() -> None:
@@ -81,9 +173,12 @@ def test_index_exposes_required_ui_structures() -> None:
     for marker in ('item.status === "unmapped"', "!verdict.assessable"):
         assert marker in html
 
-    # Author concentration is rendered in the detail view and again in the compare table;
-    # renamed repos are surfaced from the previous_names field.
-    assert html.count("top_author_share") >= 2
+    # Author concentration must appear in both render passes: a plain count would stay
+    # green even if the detail view lost it and only the compare table kept it.
+    detail_body = _function_body(html, "renderDetail")
+    compare_body = _function_body(html, "renderCompare")
+    assert "top_author_share" in detail_body, "renderDetail must render author concentration"
+    assert "top_author_share" in compare_body, "renderCompare must render author concentration"
     assert "previous_names" in html
 
     # Sample manifests and quick presets must be built in (offline demo).
@@ -135,10 +230,19 @@ def test_index_never_leaks_credentials_or_placeholders() -> None:
         assert not re.search(pattern, html), pattern
 
     # It may name the env var, but only to state that it stays server-side: the shell
-    # itself must never build an Authorization header or store a token in the browser.
+    # itself must never build an Authorization header or persist a token in the browser.
+    # Storage itself is fine (future "remember filters" features need it); storing a
+    # credential is not, so the pattern under test is a token assignment, not the API name.
     assert "GITHUB_TOKEN" in html
-    for banned in ("Authorization:", "localStorage", "sessionStorage", "document.cookie"):
-        assert banned not in html, f"the shell must never hold credentials: {banned}"
+    assert "Authorization:" not in html, "the shell must never build an Authorization header"
+    for banned in (
+        r"localStorage\.setItem\([^)]*token",
+        r"sessionStorage\.setItem\([^)]*token",
+        r"document\.cookie\s*=\s*[^;]*token",
+    ):
+        assert not re.search(banned, html, re.IGNORECASE), (
+            f"the shell must not store credentials: {banned}"
+        )
 
 
 def test_index_escapes_untrusted_text() -> None:

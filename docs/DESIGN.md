@@ -38,6 +38,8 @@
 | `--info` | `#355F8C` | 信息文字 † |
 | `--bg-info` | `#E5EEF7` | 信息底 † |
 | `--shadow-card` | `0 1px 3px rgba(28, 27, 24, 0.04)` | 卡片阴影 |
+| `--font-sans` | `"PingFang SC", "Hiragino Sans GB", -apple-system, "Segoe UI", "Helvetica Neue", sans-serif` | 正文与界面文字 |
+| `--font-mono` | `"SF Mono", "JetBrains Mono", Menlo, Consolas, monospace` | 清单、包名、数字 |
 | `--ring` | `0 0 0 3px rgba(54, 85, 115, 0.14)` | 输入框 focus 外环 |
 
 ## 2. 深色 token
@@ -75,10 +77,10 @@
 | `--border-danger` | `#4E2C2C` | 危险边框 |
 | `--info` | `#7BA3C9` | 信息文字 † |
 | `--bg-info` | `#1E2A36` | 信息底 † |
-| `--shadow-card` | `0 1px 3px rgba(0, 0, 0, 0.24)` | 卡片阴影 |
+| `--shadow-card` | `none` | 卡片阴影（深色一律无阴影） |
 | `--ring` | `0 0 0 3px rgba(123, 163, 201, 0.22)` | 输入框 focus 外环 |
 
-深色块内另有一条 `.card`、`.table-wrap`、`.cmp-scroll`、`.detail.card` 的 `box-shadow: none`，所以 `--shadow-card` 在深色下不生效，卡片一律无阴影。带 † 的令牌目前只有定义、尚未被引用。
+深色把 `--shadow-card` 直接定义成 `none`，`.card` / `.table-wrap` / `.cmp-scroll` / `.detail.card` 的 `box-shadow: var(--shadow-card)` 自然解析为无阴影，不靠额外覆盖规则。带 † 的令牌目前只有定义、尚未被引用。
 
 ## 3. 硬约束（本轮定稿，不许随手改）
 
@@ -104,7 +106,8 @@
 | `--dur-base` | `0.22s` | 状态切换、列表淡入 |
 | `--dur-slow` | `0.34s` | 详情面板、对比结果入场 |
 
-- 统一缓动 `cubic-bezier(0.22, 0.61, 0.36, 1)`（`--ease-out`）。
+- 统一缓动 `cubic-bezier(0.22, 0.61, 0.36, 1)`（`--ease-out`）；界面里不再保留未引用的 `--ease-in-out`。悬停与状态过渡一律写成 `var(--dur-*) var(--ease-out)`，不写裸的 `0.12s ease`。
+- 例外：加载 spinner 的无限旋转用 `0.9s linear`。旋转是匀速循环，套 ease 会让每圈忽快忽慢，反而抖。
 - 位移上限 4px：入场只从 `translateY(4px)` 起步，不缩放整个区块，不做弹跳。
 - 必须处理 `prefers-reduced-motion`：在 reduce 下把动画与过渡时长压到 `0.01ms`、迭代次数锁 1。
 
@@ -112,18 +115,26 @@
 
 - 工具栏（`#toolbar`）从首屏就挂载，不随「有无数据」增删。空状态时筛选与导出按钮置灰，不要隐藏。
 - 报错走顶部状态区（`#health`），5 秒自动恢复，不进输入卡内部，否则会撑高卡片、推挤下方内容。
-- 底部配额栏（`#statusbar`）固定在视口底部，不随内容高度移动。
+- 底部配额栏（`#statusbar`）固定在视口底部，不随内容高度移动；并且始终挂载——没有配额数字时只显示模式文字，不整条隐藏。
 - 汇总数字空态显示占位符 `—`，不显示 `0`——`0` 会被读成「扫过了，结果都是 0」。
 - 任何新控件都要能被 `scripts/check_layout_stability.mjs` 覆盖，容差 `0px`。
 
 ## 7. 怎么验证
 
 ```sh
-node scripts/check_layout_stability.mjs   # 可用 DP_URL 覆盖默认的 http://127.0.0.1:8765/
+node scripts/check_layout_stability.mjs --serve   # 自起服务 + 临时库，一条命令跑完
+node scripts/check_layout_stability.mjs           # 连已有服务，可用 DP_URL 覆盖默认的 http://127.0.0.1:8765/
 ```
+
+- `--serve`：自起 uvicorn（随机空闲端口）并用临时库播种固定历史，跑完自动清理。
+- `--db <path>`：配合 `--serve` 指定数据库；不给就永远用临时库，不读 `DEPPULSE_DB_PATH`。
+- `--seed-db <path>`：只生成一份带固定历史记录的种子库后退出，给 CI 起服务用。
+- 退出码：0 通过 / 1 坐标漂移 / 2 环境问题（没 Chrome、服务起不来等）。
 
 - 受测控件：脚本 `TARGETS` 里的 16 个，含 `#toolbar`、`#kpis`、`.filters`、`.table-wrap`、`#statusbar`，统一用 `getBoundingClientRect()` 取 x/y。
 - 状态：每个视口跑 10 个——empty、error、loading、loaded、selected、filter-risk、history-load、cmp-empty、cmp-loading、cmp-done。
 - 视口：桌面 1440×900 与移动 390×844。
 - 断言：同一控件在所有状态下的 x/y 极差为 `0`（`TOLERANCE = 0`），任何漂移即 `FAIL` 并以非零码退出。
+- 常驻控件（`toolbar`、`kpis`、`statusbar`，见脚本 `ALWAYS_VISIBLE`）在扫描 tab 全程未显示直接记 `FAIL`，不按可跳过处理。
+- 等结果用轮询稳定信号（`#scan-rows` 有行 / 对比表出现，且页面无 `.spinner`），上限 20 秒，超时打印当时页面状态并 `FAIL`。
 - 新增控件要同步加进脚本的 `TARGETS`，否则契约覆盖不到它。

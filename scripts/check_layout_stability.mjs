@@ -18,6 +18,11 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOLERANCE = 0;
 const STARTUP_TIMEOUT_MS = 30_000;
+// 等扫描/对比出结果的上限：轮询页面稳定信号，不再靠固定等待。
+const SETTLE_TIMEOUT_MS = 20_000;
+const SETTLE_POLL_MS = 150;
+// DESIGN.md §6 要求这些控件常驻；它们任何时候都不显示说明结构坏了，不能算 skip。
+const ALWAYS_VISIBLE = ["toolbar", "kpis", "statusbar"];
 // 历史扫描面板在移动端的高度取决于记录条数：0 条时是 49px 的空态，有记录时 36px 一条。
 // 本机随手留下的扫描会让每次运行的基线都不一样，所以固定一份带 5 条历史的种子库。
 const STABILITY_SEED = 5;
@@ -38,7 +43,7 @@ const USAGE = `用法: node scripts/check_layout_stability.mjs [选项]
 选项:
   --serve        自己启动 uv run uvicorn（随机空闲端口），检查完关掉
   --port <n>     配合 --serve 指定端口（默认自动挑一个空闲端口）
-  --db <path>    配合 --serve 指定数据库（默认临时库；DEPPULSE_DB_PATH 亦可）
+  --db <path>    配合 --serve 指定数据库（默认临时库，不读取 DEPPULSE_DB_PATH）
   --seed-db <p>  只生成一份带固定历史记录的数据库然后退出（给 CI 起服务用）
   -h, --help     显示本帮助
 
@@ -63,7 +68,9 @@ function parseArgs(argv) {
   const parsed = {
     serve: false,
     port: null,
-    db: process.env.DEPPULSE_DB_PATH || null,
+    // --serve 默认永远用临时库；只有在命令行显式给 --db 时才用指定库，
+    // 否则本机的 DEPPULSE_DB_PATH 会让检查往真库里写记录。
+    db: null,
     seedDb: null,
     help: false,
     url: process.env.DP_URL || "http://127.0.0.1:8765/",
@@ -420,6 +427,33 @@ async function main() {
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails.exception));
     return result.result.value;
   }
+  // 等真实稳定信号，而不是拍脑袋的固定等待：扫描看 #scan-rows 有行；对比看结果表出现。
+  // 两者都要求页面上没有 .spinner（加载中按钮里会挂一个）。超时就把当时的页面状态打出来再 FAIL。
+  const settle = async (kind, label) => {
+    const ready = kind === "scan"
+      ? "document.querySelectorAll('#scan-rows tr').length > 0"
+      : "document.querySelector('#compare-result table') !== null";
+    const probe = "[" + ready + ", document.querySelectorAll('.spinner').length === 0]";
+    const deadline = Date.now() + SETTLE_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const [hasResult, noSpinner] = await ev("JSON.stringify(" + probe + ")").then(JSON.parse);
+      if (hasResult && noSpinner) return;
+      await wait(SETTLE_POLL_MS);
+    }
+    const state = await ev(`JSON.stringify({
+      spinners: document.querySelectorAll('.spinner').length,
+      scanRows: document.querySelectorAll('#scan-rows tr').length,
+      compareTable: document.querySelector('#compare-result table') !== null,
+      scanMeta: (document.querySelector('#scan-meta') || {}).textContent || '',
+      quota: (document.querySelector('#quota-text') || {}).textContent || '',
+      health: (document.querySelector('#health-text') || {}).textContent || ''
+    })`).then(JSON.parse);
+    // 页面一直等不到结果 = 检查失败（退出码 1），不是环境问题（退出码 2）。
+    const error = new Error(SETTLE_TIMEOUT_MS / 1000 + " 秒内页面没有进入稳定态（" + label + "）：" +
+      JSON.stringify(state));
+    error.layoutFailure = true;
+    throw error;
+  };
   const snap = async (label) => ({ label, ...(await ev(PROBE(TARGETS))) });
 
   const results = [];
@@ -435,7 +469,7 @@ async function main() {
     await ev("document.querySelector('[data-sample=pypi]').click()"); await wait(150);
     await ev("document.querySelector('#btn-analyze').click()"); await wait(80);
     snaps.push(await snap("loading"));
-    await wait(5500);
+    await settle("scan", "scan loaded");
     snaps.push(await snap("loaded"));
     await ev("document.querySelector('tbody tr').click()"); await wait(400);
     snaps.push(await snap("selected"));
@@ -448,7 +482,7 @@ async function main() {
     snaps.push(await snap("cmp-empty"));
     await ev("document.querySelector('[data-preset=pypi-pdf]').click(); document.querySelector('#btn-compare').click()"); await wait(80);
     snaps.push(await snap("cmp-loading"));
-    await wait(5500);
+    await settle("compare", "compare done");
     snaps.push(await snap("cmp-done"));
     results.push({ viewport, snaps });
   }
@@ -463,7 +497,19 @@ async function main() {
       console.log("-- " + group + " tab --");
       for (const key of Object.keys(TARGETS)) {
         const visible = states.filter((state) => state[key] && state[key].shown);
-        if (!visible.length) { console.log("  skip  " + key.padEnd(11) + " 全程未显示"); continue; }
+        const always = ALWAYS_VISIBLE.includes(key);
+        // 常驻控件只看扫描 tab：对比 tab 本来就不挂载左侧扫描面板，那里不显示是设计如此。
+        const mustShow = always && group === "scan";
+        if (!visible.length) {
+          if (mustShow) {
+            // 常驻控件全程没出现就是结构坏了，不能记成 skip 让检查假绿。
+            failures++;
+            console.log("  MISSING " + key.padEnd(11) + " 全程未显示（DESIGN.md 要求常驻）");
+          } else {
+            console.log("  skip  " + key.padEnd(11) + " 全程未显示（非常驻控件，本组状态里本就不渲染）");
+          }
+          continue;
+        }
         const ys = visible.map((state) => state[key].y);
         const xs = visible.map((state) => state[key].x);
         const dy = Math.max(...ys) - Math.min(...ys);
@@ -476,7 +522,10 @@ async function main() {
       }
     }
   }
-  console.log("\n" + (failures ? "FAIL: " + failures + " 处坐标漂移" : "PASS: 受测控件在所有状态下坐标一致（容差 " + TOLERANCE + "px）"));
+  const summary = failures
+    ? "FAIL: " + failures + " 处问题（坐标漂移或常驻控件缺失）"
+    : "PASS: 受测控件在所有状态下坐标一致（容差 " + TOLERANCE + "px）";
+  console.log("\n" + summary);
 
   ws.close();
   chromeSession.dispose();
@@ -503,8 +552,9 @@ process.on("SIGINT", () => shutdown(130));
 process.on("SIGTERM", () => shutdown(143));
 
 main().catch(async (error) => {
-  console.error("\nERROR: " + (error && error.message ? error.message : error));
+  console.error("\n" + (error && error.layoutFailure ? "FAIL: " : "ERROR: ") +
+    (error && error.message ? error.message : error));
   try { await stopServer(); } catch { /* 尽力而为 */ }
   try { chrome?.dispose(); } catch { /* 尽力而为 */ }
-  process.exit(2);
+  process.exit(error && error.layoutFailure ? 1 : 2);
 });

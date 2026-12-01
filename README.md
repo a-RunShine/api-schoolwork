@@ -30,15 +30,20 @@ uv run uvicorn deppulse.app:app --reload
 uv run deppulse path/to/package.json --api-url http://127.0.0.1:8000 --fail-on archived,deprecated,yanked,bus_factor_1
 ```
 
-离线代码检查与单测（全部通过 `httpx.MockTransport` 与临时 SQLite 运行，不访问外网）：
+**离线：静态检查与单测**（全部通过 `httpx.MockTransport` 与临时 SQLite 运行，不访问外网）：
 
 ```bash
 uv run ruff check src tests
 uv run pytest
+```
+
+**界面布局回归：**
+
+```bash
 node scripts/check_layout_stability.mjs --serve
 ```
 
-最后一条会自己起服务、用无头 Chrome 把控制台走一遍，检查 16 个关键控件在空态、报错、加载、结果、筛选、历史回看与对比等状态下的坐标是否稳定，坐标有任何漂移就以退出码 1 失败（不加 `--serve` 时连接 `DP_URL`，默认 `http://127.0.0.1:8765/`）。
+需要本机 Chrome 与 Node 22。这条会自己起服务、用临时库，再访问真实上游取数（deps.dev / npm / PyPI），所以不是离线测试：网络不通时可能拿不到结果。它用无头 Chrome 把控制台走一遍，检查 16 个关键控件在空态、报错、加载、结果、筛选、历史回看与对比等状态下的坐标是否稳定。退出码 0 通过、1 坐标漂移、2 环境问题（没 Chrome、服务起不来等）。不加 `--serve` 时连接 `DP_URL`，默认 `http://127.0.0.1:8765/`。
 
 ### 工程与历史课程目录说明
 
