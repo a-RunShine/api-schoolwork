@@ -1,0 +1,68 @@
+# DepPulse MVP Specification
+
+## Problem Statement
+
+Existing dependency checks (`Dependabot`, `npm audit`, `pip-audit`) focus on disclosed CVEs. Engineering teams adopting open-source packages or reviewing dependency manifests have no lightweight way to catch maintenance supply-chain risks before a CVE is ever filed: packages whose upstream repository is already `Archived`, stalled (`Freshness` > 180 days), concentrated in a single human contributor (`Bus Factor = 1`), quietly transferred via `301` ownership changes, or misread due to PR-inflated `open_issues_count`. Meanwhile, picking a healthier replacement requires opening multiple registry and GitHub tabs manually.
+
+## Solution
+
+Upgrade `RepoPulse` into `DepPulse`: a single-process Python (`FastAPI` + `SQLite`) service and single-page Web Console that accepts a `Manifest` (`package.json`, `requirements.txt`, `pyproject.toml`, `go.mod`) or a set of 2–4 `Alternative` candidates, resolves each `Package` to its `Repository` via `deps.dev` and versioned registry fallbacks, deduplicates monorepo targets by GitHub numeric `database_id`, enriches repository snapshots in batches via GitHub GraphQL v4 (with REST `301` fallback), preserves the calibrated 4-dimension `Health Score` (`null` vs `0`), overlays independent `Risk Flags`, surfaces built-in replacement suggestions where known, and exports an auditable JSON/Markdown summary. An optional CLI/GitHub Action script lets teams invoke the same API on dependency changes without maintaining a GitHub App webhook server.
+
+## User Stories
+
+1. As a developer evaluating a project's dependencies, I want to upload or paste a `package.json`, `requirements.txt`, `pyproject.toml`, or `go.mod` manifest, so that I see every dependency's `Health Score`, `Health Grade`, and `Risk Flags` in one view.
+2. As a developer inspecting a flagged package, I want to separate package-level deprecation/yanking (`Deprecated`) from repository archival (`Archived`), so that I understand whether the risk is at the package registry or source repository level.
+3. As a developer auditing a repository with missing upstream links (such as an off-forge Go module or homepage-only PyPI package), I want to see an explicit `Unmapped` state rather than a fabricated `0` score, so that missing metadata is never mistaken for an unhealthy project.
+4. As a developer evaluating an `Archived` repository, I want to see `Not Assessable` (`null` score) rather than `0`, so that deliberate archival is distinguished from active-but-failing maintenance.
+5. As a developer reviewing a repo that disables GitHub Issues (`has_issues_enabled = false`), I want the `Maintenance Responsiveness` dimension marked unavailable and the remaining dimensions renormalized, so that issue-disabled projects like `linux` are still assessed fairly.
+6. As a maintainer reviewing high-risk packages, I want to see `Bus Factor` (unique human contributors and top-author share over the recent 100-commit window excluding bots), so that single-maintainer concentration is flagged even when recent commit volume looks high.
+7. As a security reviewer, I want any `301` repository rename or ownership transfer detected and recorded against the immutable numeric `database_id`, so that sudden owner changes are surfaced without losing historical cache continuity.
+8. As a developer facing a flagged dependency (e.g. `request`, `moment`, `pypdf2`, `tslint`), I want built-in `Alternative` suggestions when available, and an honest notice plus a side-by-side comparison workspace when no built-in mapping exists, so that I can verify healthier replacements using live metrics.
+9. As an engineer choosing between 2–4 candidate libraries, I want a dedicated package comparison endpoint and UI tab displaying aligned 4-dimension `Health Profiles`, `Bus Factor`, `Risk Flags`, and freshness, so that I can justify package selection objectively.
+10. As an API consumer or operator, I want upstream GitHub GraphQL/REST rate-limit telemetry visible in API responses and the console footer while `GITHUB_TOKEN` remains strictly server-side, so that quota consumption and cached/degraded responses remain transparent and secure.
+11. As a team lead needing audit evidence, I want to export a manifest scan as JSON or Markdown and optionally run a lightweight GitHub Action against the backend API, so that dependency decisions are reproducible and reviewable.
+
+## Implementation Decisions
+
+- **Pure scoring and risk core**: Preserve the exact RepoPulse 4-dimension normalization formulas and default weights (`activity` 0.35, `maintenance` 0.30, `community` 0.20, `freshness` 0.15) with an explicit `assessed_at` timestamp input so identical snapshots always yield deterministic scores. Compute `Bus Factor` from the recent non-bot commit window (flagging `bus_factor_1` when human commit count >= 10 and top human contributor share >= 0.80) and emit discrete `Risk Flags` (`archived`, `deprecated`, `yanked`, `bus_factor_1`, `ownership_transfer`, `stale_180d`) alongside `Health Score` without modifying the 4-dimension score formula.
+- **Canonical snapshot and verdict shapes**:
+
+```text
+PackageRef:    { ecosystem: "npm"|"pypi"|"go", name: str, version: str|None }
+RepoSnapshot:  { database_id: int, node_id: str|None, full_name: str,
+                 previous_names: list[str], is_archived: bool, pushed_at: datetime,
+                 stars: int, forks: int, has_issues_enabled: bool,
+                 open_issues: int|None, closed_issues: int|None,
+                 commits_4w: int|None, recent_human_commits: int,
+                 top_author_share: float|None, unique_human_authors: int|None,
+                 fetched_at: datetime }
+HealthVerdict: { assessable: bool, reason: "archived"|"no_data"|None,
+                 score: int|None, grade: str|None, profile: dict[str, int|None],
+                 risk_flags: list[RiskFlag] }
+```
+
+- **Two-stage package mapping with monorepo deduplication**: Resolve each parsed `PackageRef` first via `deps.dev` API v3 `GetVersion`, falling back to version-specific registry endpoints (`GET /{pkg}/{version}` on npm—never `application/vnd.npm.install-v1+json`—and `GET /pypi/{pkg}/{version}/json` with PEP 753 `project_urls` normalization on PyPI). Deduplicate resolved GitHub repositories by normalized `(owner/repo)` before upstream querying and persist by numeric `database_id`.
+- **Batched GraphQL enrichment + REST 301 recovery**: Query deduplicated repositories in chunks of 10–15 via GitHub GraphQL v4 aliases (`databaseId`, `id`, `nameWithOwner`, `isArchived`, `pushedAt`, `stargazerCount`, `forkCount`, `hasIssuesEnabled`, separate open/closed `issues` counts, `history(since)` 4-week count, and `history(first: 100)` commit authors). Whenever GraphQL returns `NOT_FOUND` or no cached `database_id` exists on a newly seen slug, invoke REST `GET /repos/{owner}/{repo}` with `follow_redirects=False` to detect and record `301` transfers, or `GET /repositories/{database_id}` for persistent resolution.
+- **Graceful unauthenticated / rate-limited degradation**: If `GITHUB_TOKEN` is unset or GraphQL/REST quota is exhausted, serve valid SQLite cached snapshots or degrade cleanly to registry/`deps.dev` signals with explicit `degraded` / `rate_limited` status metadata rather than failing silently or faking `0` scores.
+- **SQLite (`WAL`) cache tables**: Persist `package_mappings` (24h TTL), `repositories` (keyed by `database_id`, storing `previous_names` and snapshots with 6h TTL), and `manifest_scans` (scan records and serialized results for history/export).
+- **Seed alternative mapping + comparison workspace**: Maintain a curated JSON/dict catalog (~35 common high-risk npm/PyPI/Go packages to modern replacements); never fabricate suggestions for packages absent from the catalog.
+- **Server-side credential boundary and lightweight CI add-on**: Read `GITHUB_TOKEN` strictly from server environment; expose a minimal CLI entrypoint and ~15-line GitHub Action workflow example targeting `/api/analyze/manifest`.
+
+## Testing Decisions
+
+- **Behavior-focused tests through high seams**: Test manifest parsing (`package.json`, `requirements.txt`, `pyproject.toml`, `go.mod`), pure scoring + `Bus Factor` + `Risk Flag` rules, and FastAPI endpoints (`POST /api/analyze/manifest`, `GET /api/packages/compare`, `GET /api/repos/{database_id}`, `GET /api/scans`, `GET /api/scans/{scan_id}/export`) against temporary SQLite databases and `httpx.MockTransport` HTTP fixtures.
+- **Mandatory regression fixtures**: Explicitly verify PR-filtered issue closure rate (`public-apis` case), `archived -> null` vs `has_issues_enabled=false` partial renormalization (`linux` case), `301` ownership transfer recording by `database_id`, monorepo deduplication (e.g. `@babel/core` + `@babel/parser` hitting GitHub once), npm `install-v1` header absence, PyPI `yanked` / PEP 753 URL extraction, and `GITHUB_TOKEN` omission/rate-limit degradation.
+- **Live & browser verification**: After tests pass, verify the running `uvicorn` app locally via HTTP requests and headless Chrome screenshot inspection of the Web Console.
+
+## Out of Scope
+
+- Full GitHub App registration, RSA `.pem` JWT signing, or public webhook tunneling.
+- Multi-tenant user accounts, OAuth login flows, or subscription billing/pricing engines.
+- Full recursive transitive dependency resolution across arbitrary lockfile formats beyond declared manifests and optional `package-lock.json` direct/top-level entries.
+- Full CVE/advisory database mirroring or static AST malware analysis (surface direct `deps.dev` advisory presence as a factual signal only).
+
+## Further Notes
+
+- Canonical vocabulary: [GLOSSARY.md](../../GLOSSARY.md)
+- Architecture Decision Records: [0001](../adr/0001-community-heat-as-snapshot.md), [0002](../adr/0002-issue-closure-rate-via-search.md), [0003](../adr/0003-repo-identity-by-id.md), [0004](../adr/0004-graphql-batch-enrichment-with-rest-301-fallback.md), [0005](../adr/0005-deps-dev-plus-versioned-registry-mapping.md)
+- Feasibility research: [2026-11-25-deppulse-feasibility.md](../research/2026-11-25-deppulse-feasibility.md)

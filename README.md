@@ -1,4 +1,4 @@
-# 应用程序编程接口开发 作业
+# 应用程序编程接口开发 作业与 DepPulse 系统
 
 - 姓名：何东波
 - 学号：202430703090
@@ -6,7 +6,46 @@
 - 课程：应用程序编程接口开发
 - 学期：2026-2027学年 第1学期
 
-## 三次实验做了什么
+## DepPulse（依赖供应链健康度与风险评估系统）
+
+在原有实验三单仓库原型 `RepoPulse` 基础上升级为完整服务端系统（`src/deppulse/`），面向「依赖清单体检」「2–4 候选包横向对比」「高频废弃库替代建议」与可选 CI 卡点：
+
+- **包清单解析（`src/deppulse/manifests.py`）**：支持 `package.json`、`requirements.txt`、`pyproject.toml`（PEP 621 / Poetry）与 `go.mod`，零网络纯解析并去重。
+- **包→仓库映射与去重（`src/deppulse/clients/mapping.py`）**：串联 `deps.dev` v3 `GetVersion` 与版本级 npm（`/{pkg}/{version}`，禁用会剥离 `repository` 的 `install-v1` 头）/ PyPI（PEP 753 `project_urls`）回退，按规范化仓库与 `database_id` 去重。
+- **GitHub GraphQL v4 批量取数与 301 回退（`src/deppulse/clients/github.py`）**：按每批 12 个仓库用别名一次取回剔除 PR 的 `issues` 计数、近 4 周提交计数、`Bus Factor` 人类作者集中度，遇改名/转移自动回退 REST 探测 `301` 并记录 `previous_names`；无凭证或配额耗尽时安全降级。
+- **确定性评分与独立 Risk Flags（`src/deppulse/scoring.py`）**：完整保留 RepoPulse 4 维 0–100 模型与 `null` vs `0` 语义，独立叠加 `archived`、`deprecated`、`yanked`、`bus_factor_1`、`ownership_transfer`、`stale_180d` 六类预警标签，并将非 GitHub 托管库区分为 `not_assessable / unsupported_host` 而非 `unmapped`。
+- **服务端持久化与入口（`src/deppulse/storage.py`、`src/deppulse/app.py`、`src/deppulse/cli.py`）**：`FastAPI + SQLite (WAL)` 缓存与历史审计导出（JSON/Markdown），单页 Web 控制台位于 `GET /`，并提供 `deppulse` CLI 与 `.github/workflows/deppulse-check.example.yml`。
+
+### 快速运行与测试
+
+```bash
+uv sync
+export GITHUB_TOKEN=$(gh auth token)   # 可选；未设置时以受限降级模式启动，令牌不进前端
+uv run uvicorn deppulse.app:app --reload
+```
+
+打开 `http://127.0.0.1:8000` 使用控制台（`http://127.0.0.1:8000/docs` 为 OpenAPI 文档），或通过 CLI 扫描清单：
+
+```bash
+uv run deppulse path/to/package.json --api-url http://127.0.0.1:8000 --fail-on archived,deprecated,yanked,bus_factor_1
+```
+
+离线代码检查与单测（全部通过 `httpx.MockTransport` 与临时 SQLite 运行，不访问外网）：
+
+```bash
+uv run ruff check src tests
+uv run pytest
+```
+
+### 工程与历史课程目录说明
+
+- `src/deppulse/`、`tests/`、`pyproject.toml`、`CODING_STANDARDS.md`：DepPulse 工程代码、标准与单测。
+- `docs/specs/deppulse-mvp.md`、`docs/adr/`、`docs/research/`、`docs/wiki/`、`GLOSSARY.md`：规格书、架构决策记录（ADR-0001..0005）、可行性调研、Wiki 与领域词汇表。
+- `build/` 与 `提交/`：课程基线（Git tag `v0-coursework`）的三次实验抓包数据、报告生成源码与提交压缩包。
+
+---
+
+## 课程三次实验记录（基线回顾）
 
 | 实验 | 要求 | 我做的 |
 |---|---|---|

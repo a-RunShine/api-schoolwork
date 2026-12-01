@@ -1,0 +1,442 @@
+"""Tests for the Web Console shell, the CLI, and the GitHub Action example."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from deppulse import cli
+from deppulse.app import STATIC_DIR, create_app
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INDEX_PATH = STATIC_DIR / "index.html"
+WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deppulse-check.example.yml"
+
+NOW = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
+
+# ---------------------------------------------------------------------------
+# Web Console shell: GET /
+# ---------------------------------------------------------------------------
+
+
+def _console_html() -> str:
+    with tempfile.TemporaryDirectory() as tmp, TestClient(
+        create_app(db_path=Path(tmp) / "c.db")
+    ) as client:
+        response = client.get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    return response.text
+
+
+def test_index_returns_html_with_both_tabs_and_api_paths() -> None:
+    html = _console_html()
+
+    assert "<!DOCTYPE html>" in html
+    assert 'lang="zh-CN"' in html
+    # Tab 1 — manifest scanner, Tab 2 — package compare.
+    assert "清单体检" in html
+    assert "横向对比" in html
+    assert "Manifest Scanner" not in html
+    assert "Package Compare" not in html
+    # The console talks only to the documented public API routes.
+    for path in ("/api/analyze/manifest", "/api/scans", "/api/packages/compare", "/api/quota"):
+        assert path in html
+    assert "/export?format=" in html
+    assert "format=json" not in html, "export format must be built from a variable, not hardcoded"
+    assert "markdown" in html
+
+
+def test_index_covers_required_ui_vocabulary() -> None:
+    html = _console_html()
+
+    for label in ("个包", "个仓库", "项风险", "不可评估", "未映射"):
+        assert label in html
+    for label in ("全部", "风险", "无健康分"):
+        assert label in html
+    for label in ("未映射", "不可评估", "维护集中度", "previous_names"):
+        assert label in html
+
+    # Sample manifests and quick presets must be built in (offline demo).
+    for needle in ("package.json", "requirements.txt", "pyproject.toml", "go.mod"):
+        assert needle in html
+    for preset in ("request", "undici", "got", "moment", "dayjs", "date-fns", "pypdf2", "pypdf"):
+        assert preset in html
+
+
+def test_index_is_offline_and_theme_aware() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    assert "prefers-color-scheme" in html
+    assert "cdn." not in html.lower()
+    assert "unpkg" not in html.lower()
+    assert "jsdelivr" not in html.lower()
+    # Flat surfaces: no gradients, no decorative drop shadows, no blur.
+    assert "linear-gradient" not in html
+    assert "radial-gradient" not in html
+    assert "filter: blur" not in html
+    assert "drop-shadow" not in html
+    # Inline SVG icons instead of an icon webfont.
+    assert '<symbol id="i-' in html
+
+
+def test_index_never_leaks_credentials_or_placeholders() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    for pattern in (
+        r"ghp_[A-Za-z0-9]{8,}",
+        r"gho_[A-Za-z0-9]{8,}",
+        r"github_pat_[A-Za-z0-9_]{8,}",
+        r"Authorization:\s*Bearer\s+\S+",
+        r"GITHUB_TOKEN\s*=",
+        r"\{\{GITHUB_TOKEN\}\}",
+        r'<input[^>]+type="password"',
+    ):
+        assert not re.search(pattern, html), pattern
+
+    # It may name the env var, but only to state that it stays server-side.
+    assert "GITHUB_TOKEN" in html
+    assert "服务端" in html
+
+
+def test_index_escapes_untrusted_text() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    assert "function esc(" in html
+    assert ".replace(/&/g" in html
+    assert ".replace(/</g" in html
+    assert "esc(item.package.name)" in html
+    assert "esc(mapping.repo_full_name)" in html
+    assert "textContent" in html
+
+
+def test_index_script_is_syntactically_valid() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    match = re.search(r"<script>(.*?)</script>", html, re.DOTALL)
+    assert match is not None
+    script = match.group(1)
+
+    node = shutil.which("node")
+    if node is None:
+        _assert_balanced(script)
+        return
+
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as handle:
+        handle.write(script)
+        script_path = Path(handle.name)
+    try:
+        result = subprocess.run(
+            [node, "--check", str(script_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        script_path.unlink(missing_ok=True)
+    assert result.returncode == 0, result.stderr
+
+
+def _assert_balanced(script: str) -> None:
+    for opener, closer in (("{", "}"), ("(", ")"), ("[", "]")):
+        assert script.count(opener) == script.count(closer), (opener, closer)
+
+
+def test_static_mount_serves_index() -> None:
+    with tempfile.TemporaryDirectory() as tmp, TestClient(
+        create_app(db_path=Path(tmp) / "c.db")
+    ) as client:
+        response = client.get("/static/index.html")
+    assert response.status_code == 200
+    assert "DepPulse" in response.text
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def _flag(code: str, label: str) -> dict:
+    return {"code": code, "severity": "high", "label": label, "message": label, "evidence": {}}
+
+
+def _scan_payload(*, flags: list[dict] | None = None, score: int | None = 82) -> dict:
+    risk_flags = flags or []
+    return {
+        "scan_id": "scan123",
+        "manifest_type": "package.json",
+        "filename": "package.json",
+        "ecosystem": "npm",
+        "total_packages": 1,
+        "assessed_count": 1,
+        "not_assessable_count": 0,
+        "unmapped_count": 0,
+        "flagged_count": len(risk_flags),
+        "unique_repos_count": 1,
+        "degraded": False,
+        "created_at": NOW.isoformat(),
+        "assessed_at": NOW.isoformat(),
+        "items": [
+            {
+                "package": {"ecosystem": "npm", "name": "request", "version": "2.88.2"},
+                "status": "assessed",
+                "mapping": {
+                    "ecosystem": "npm",
+                    "name": "request",
+                    "repo_host": "github.com",
+                    "repo_full_name": "request/request",
+                    "database_id": 10101,
+                },
+                "repository": {"database_id": 10101, "full_name": "request/request"},
+                "verdict": {
+                    "assessable": True,
+                    "score": score,
+                    "grade": "良好",
+                    "profile": {
+                        "activity": 80,
+                        "maintenance": 70,
+                        "community": 60,
+                        "freshness": 50,
+                    },
+                    "risk_flags": risk_flags,
+                },
+                "risk_flags": risk_flags,
+                "alternatives": [],
+            }
+        ],
+        "quota": {
+            "token_configured": True,
+            "mode": "authenticated",
+            "limit": 5000,
+            "remaining": 4321,
+        },
+    }
+
+
+def _client_for(handler, *, markdown: str = "# report") -> httpx.Client:
+    def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/export"):
+            return httpx.Response(200, text=markdown)
+        return handler(request)
+
+    return httpx.Client(transport=httpx.MockTransport(transport))
+
+
+def _manifest(tmp_path: Path) -> Path:
+    path = tmp_path / "package.json"
+    path.write_text(json.dumps({"dependencies": {"request": "^2.88.2"}}), encoding="utf-8")
+    return path
+
+
+def _run(tmp_path: Path, *extra: str, handler=None):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    client = _client_for(handler or (lambda request: httpx.Response(200, json=_scan_payload())))
+    code = cli.run(
+        [str(_manifest(tmp_path)), "--api-url", "http://api.test", *extra],
+        client=client,
+        stdout=stdout,
+        stderr=stderr,
+    )
+    client.close()
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def test_cli_clean_manifest_exits_zero_with_text_output(tmp_path) -> None:
+    code, out, err = _run(tmp_path)
+
+    assert code == cli.EXIT_OK
+    assert "DepPulse 依赖清单体检" in out
+    assert "request@2.88.2" in out
+    assert "request/request" in out
+    assert "82" in out
+    assert err == ""
+
+
+def test_cli_fails_on_archived_flag(tmp_path) -> None:
+    payload = _scan_payload(flags=[_flag("archived", "仓库已归档")])
+    code, out, err = _run(tmp_path, handler=lambda request: httpx.Response(200, json=payload))
+
+    assert code == cli.EXIT_RISK
+    assert "命中 --fail-on" in out
+    assert "archived" in err
+
+
+def test_cli_fails_on_bus_factor_one(tmp_path) -> None:
+    payload = _scan_payload(flags=[_flag("bus_factor_1", "单点维护风险")])
+    code, out, err = _run(
+        tmp_path,
+        "--fail-on",
+        "archived,bus_factor_1",
+        handler=lambda request: httpx.Response(200, json=payload),
+    )
+
+    assert code == cli.EXIT_RISK
+    assert "bus_factor_1" in err
+
+
+def test_cli_ignores_flags_outside_fail_on(tmp_path) -> None:
+    payload = _scan_payload(flags=[_flag("stale_180d", "长期未推送代码")])
+    code, _out, _err = _run(
+        tmp_path,
+        "--fail-on",
+        "archived",
+        handler=lambda request: httpx.Response(200, json=payload),
+    )
+
+    assert code == cli.EXIT_OK
+
+
+def test_cli_missing_manifest_exits_two(tmp_path) -> None:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    code = cli.run(
+        [str(tmp_path / "nope.json"), "--api-url", "http://api.test"],
+        client=_client_for(lambda request: httpx.Response(200, json=_scan_payload())),
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert code == cli.EXIT_ERROR
+    assert "manifest not found" in stderr.getvalue()
+
+
+def test_cli_http_error_exits_two(tmp_path) -> None:
+    code, _out, err = _run(
+        tmp_path, handler=lambda request: httpx.Response(422, json={"detail": {"message": "bad"}})
+    )
+
+    assert code == cli.EXIT_ERROR
+    assert "HTTP 422" in err
+    assert "bad" in err
+
+
+def test_cli_transport_error_exits_two(tmp_path) -> None:
+    def boom(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route to host", request=request)
+
+    code, _out, err = _run(tmp_path, handler=boom)
+
+    assert code == cli.EXIT_ERROR
+    assert "failed" in err
+
+
+def test_cli_json_output_is_full_scan(tmp_path) -> None:
+    code, out, _err = _run(tmp_path, "--format", "json")
+
+    assert code == cli.EXIT_OK
+    payload = json.loads(out)
+    assert payload["scan_id"] == "scan123"
+    assert payload["items"][0]["verdict"]["score"] == 82
+
+
+def test_cli_markdown_output_requests_export(tmp_path) -> None:
+    code, out, _err = _run(tmp_path, "--format", "markdown")
+
+    assert code == cli.EXIT_OK
+    assert out.strip() == "# report"
+
+
+def test_cli_posts_manifest_to_analyze_endpoint(tmp_path) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=_scan_payload())
+
+    _run(tmp_path, handler=handler)
+
+    assert len(seen) == 1
+    assert seen[0].method == "POST"
+    assert str(seen[0].url) == "http://api.test/api/analyze/manifest"
+    body = json.loads(seen[0].content)
+    assert "request" in body["content"]
+    assert body["filename"] == "package.json"
+
+
+# ---------------------------------------------------------------------------
+# GitHub Action example
+# ---------------------------------------------------------------------------
+
+
+def test_workflow_example_is_valid_and_lean() -> None:
+    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    lines = [
+        line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+    assert 15 <= len(lines) <= 26
+    assert re.search(r"^on:\s*$", text, re.MULTILINE)
+    assert re.search(r"^\s{2}pull_request:\s*$", text, re.MULTILINE)
+    for path in ("package.json", "requirements.txt", "pyproject.toml", "go.mod"):
+        assert path in text
+    # Trigger only on manifest changes, not on every push.
+    assert "pull_request" in text and "push:" not in text
+    # Calls the CLI against the API; no GitHub App or receiver server needed.
+    assert "python -m deppulse.cli" in text
+    assert "--fail-on" in text
+    assert "webhook" not in text.lower()
+    # Tabs would be invalid YAML indentation.
+    assert "\t" not in text
+
+
+# ---------------------------------------------------------------------------
+# Console rendering regressions (Unsampled Bus Factor, unsupported host, wording)
+# ---------------------------------------------------------------------------
+
+
+def test_index_renders_unsampled_bus_factor_instead_of_zero() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    # Both renderDetail and renderCompare must guard on a missing sample.
+    assert html.count("未采样") >= 2
+    assert "recent_human_commits === null" in html
+    assert "recent_human_commits === undefined" in html
+    assert "recent_human_commits !== null" in html
+    assert "0 次人类提交" not in html
+    assert "— 次人类提交" not in html
+
+
+def test_index_distinguishes_unsupported_host_from_unmapped() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    assert "unsupported_host" in html
+    assert "暂不支持" in html
+    assert "暂不支持该托管平台" in html
+
+
+def test_index_and_service_use_quota_exhausted_terminology() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+    service_source = (REPO_ROOT / "src" / "deppulse" / "service.py").read_text(encoding="utf-8")
+
+    for text in (html, service_source):
+        assert "限流" not in text
+        assert "配额耗尽" in text
+    assert "上游配额耗尽" in html
+
+
+def test_pyproject_declares_deppulse_console_script() -> None:
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+    assert "[project.scripts]" in pyproject
+    assert 'deppulse = "deppulse.cli:main"' in pyproject
+
+
+def test_cli_deduplicates_matching_flag_present_on_item_and_verdict(tmp_path) -> None:
+    flag = _flag("deprecated", "包已弃用")
+    payload = _scan_payload(flags=[flag])
+    payload["items"][0]["verdict"]["risk_flags"] = [flag]
+    code, out, err = _run(tmp_path, handler=lambda request: httpx.Response(200, json=payload))
+
+    assert code == cli.EXIT_RISK
+    assert "- request: deprecated\n" in out
+    assert "deprecated, deprecated" not in out
+    assert "request(deprecated)" in err
+
+
