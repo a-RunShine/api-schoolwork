@@ -23,6 +23,45 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deppulse-check.example.ym
 
 NOW = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
 
+GLOSSARY_PATH = REPO_ROOT / "GLOSSARY.md"
+
+# 这些是界面必须出现的规范术语（GLOSSARY.md 里 **中文名（English）** 的形式）。
+# 新增术语前先确认 UI 真的渲染它：后端标签与纯概念术语列在 UI_GLOSSARY_EXCLUDED 里。
+UI_GLOSSARY_TERMS = (
+    "健康分",
+    "健康画像",
+    "风险标签",
+    "原始指标",
+    "新鲜度",
+    "维护响应",
+    "活跃度",
+    "社区热度",
+    "维护集中度",
+    "未映射",
+    "不可评估",
+    "已归档",
+)
+# 词表里有、但界面不直接显示的概念：健康等级/维度/权重/归一 是后端计算用语，
+# 凭证/占位符/取数/快照 是数据获取概念，包/依赖清单/替代包/仓库/所有者/仓库标识 是
+# 评估对象本身（界面用结构化字段表达），已弃用 只出现在 CLI 输出里。
+UI_GLOSSARY_EXCLUDED = (
+    "健康等级",
+    "维度",
+    "权重",
+    "归一",
+    "凭证",
+    "占位符",
+    "取数",
+    "快照",
+    "已弃用",
+    "包",
+    "依赖清单",
+    "替代包",
+    "仓库",
+    "所有者",
+    "仓库标识",
+)
+
 # ---------------------------------------------------------------------------
 # Web Console shell: GET /
 # ---------------------------------------------------------------------------
@@ -38,16 +77,76 @@ def _console_html() -> str:
     return response.text
 
 
+def _function_body(html: str, name: str) -> str:
+    """Slice a top-level function body out of the console script by brace matching."""
+    match = re.search(rf"^  function {name}\(", html, re.MULTILINE)
+    assert match is not None, f"missing function {name}()"
+    start = html.index("{", match.start())
+    depth = 0
+    for index in range(start, len(html)):
+        char = html[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start : index + 1]
+    raise AssertionError(f"unbalanced braces in {name}()")
+
+
+def _glossary_chinese_terms() -> list[str]:
+    """Parse GLOSSARY.md for the **中文名（English）** terms."""
+    text = GLOSSARY_PATH.read_text(encoding="utf-8")
+    return re.findall(r"\*\*([^（）*]+)（[A-Za-z][^）]*）\*\*", text)
+
+
+def test_index_uses_glossary_terminology() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    # The term list is sourced from the glossary itself, so adding a term there cannot
+    # silently leave the UI behind. Only the subset the console actually renders is
+    # asserted; parsing failures show up as a missing term rather than a quiet pass.
+    parsed = _glossary_chinese_terms()
+    assert parsed, "GLOSSARY.md should expose at least one **中文名（English）** term"
+    for term in UI_GLOSSARY_TERMS:
+        assert term in parsed, f"{term} is no longer a **中文名（English）** entry in GLOSSARY.md"
+        assert term not in UI_GLOSSARY_EXCLUDED
+        assert term in html, f"界面缺少规范术语：{term}（见 GLOSSARY.md）"
+
+
+def test_index_keeps_chinese_ui_language() -> None:
+    html = INDEX_PATH.read_text(encoding="utf-8")
+
+    # Guard against flipping the console to English wholesale. Current count is 631;
+    # the floor leaves room for copy edits while any translation sweep blows past it.
+    chinese = len(re.findall(r"[\u4e00-\u9fff]", html))
+    assert chinese >= 400, f"index.html 只有 {chinese} 个中文字符，界面可能被整体改成英文了"
+
+    # The console's own product nouns. These are not glossary entries (the glossary
+    # covers domain concepts, not UI affordances), but they are fixed vocabulary: if
+    # they turn into "Scan"/"Compare"/"packages", the interface has been translated.
+    # Whole sentences are deliberately not asserted here.
+    for label in ("清单体检", "横向对比", "个包", "个仓库", "项风险"):
+        assert label in html, f"界面缺少中文产品名词：{label}"
+
+
 def test_index_returns_html_with_both_tabs_and_api_paths() -> None:
     html = _console_html()
 
     assert "<!DOCTYPE html>" in html
     assert 'lang="zh-CN"' in html
-    # Tab 1 — manifest scanner, Tab 2 — package compare.
-    assert "清单体检" in html
-    assert "横向对比" in html
-    assert "Manifest Scanner" not in html
-    assert "Package Compare" not in html
+    # Tab 1 — manifest scanner, Tab 2 — package compare. The element ids and the
+    # tab/panel wiring are the contract; the visible labels are copy and may change.
+    for marker in (
+        'id="tab-scan"',
+        'id="tab-compare"',
+        'id="panel-scan"',
+        'id="panel-compare"',
+    ):
+        assert marker in html
+    # The English sub-labels must not come back.
+    for banned in ("Manifest Scanner", "Package Compare"):
+        assert banned not in html
     # The console talks only to the documented public API routes.
     for path in ("/api/analyze/manifest", "/api/scans", "/api/packages/compare", "/api/quota"):
         assert path in html
@@ -56,21 +155,48 @@ def test_index_returns_html_with_both_tabs_and_api_paths() -> None:
     assert "markdown" in html
 
 
-def test_index_covers_required_ui_vocabulary() -> None:
+def test_index_exposes_required_ui_structures() -> None:
     html = _console_html()
 
-    for label in ("个包", "个仓库", "项风险", "不可评估", "未映射"):
-        assert label in html
-    for label in ("全部", "风险", "无健康分"):
-        assert label in html
-    for label in ("未映射", "不可评估", "维护集中度", "previous_names"):
-        assert label in html
+    # Structural anchors the console renders into: KPI strip, filter toolbar, scan
+    # table body and per-package detail drawer. Their labels are copy, not contract.
+    for element_id in ("kpis", "toolbar", "scan-rows", "detail-panel"):
+        assert f'id="{element_id}"' in html
+
+    # Filter buttons are keyed by data-filter; non-score rows are classified by status
+    # or verdict reason instead of by their display text, and renamed repos are
+    # surfaced from the previous_names field.
+    for filter_key in ("all", "risk", "unmapped"):
+        assert f'data-filter="{filter_key}"' in html
+
+    # Rows are classified by status and verdict reason, not by their rendered text.
+    for marker in ('item.status === "unmapped"', "!verdict.assessable"):
+        assert marker in html
+
+    # Author concentration must appear in both render passes: a plain count would stay
+    # green even if the detail view lost it and only the compare table kept it.
+    detail_body = _function_body(html, "renderDetail")
+    compare_body = _function_body(html, "renderCompare")
+    assert "top_author_share" in detail_body, "renderDetail must render author concentration"
+    assert "top_author_share" in compare_body, "renderCompare must render author concentration"
+    assert "previous_names" in html
 
     # Sample manifests and quick presets must be built in (offline demo).
-    for needle in ("package.json", "requirements.txt", "pyproject.toml", "go.mod"):
-        assert needle in html
-    for preset in ("request", "undici", "got", "moment", "dayjs", "date-fns", "pypdf2", "pypdf"):
-        assert preset in html
+    for marker in (
+        "package.json",
+        "requirements.txt",
+        "pyproject.toml",
+        "go.mod",
+        "request",
+        "undici",
+        "got",
+        "moment",
+        "dayjs",
+        "date-fns",
+        "pypdf2",
+        "pypdf",
+    ):
+        assert marker in html
 
 
 def test_index_is_offline_and_theme_aware() -> None:
@@ -103,9 +229,20 @@ def test_index_never_leaks_credentials_or_placeholders() -> None:
     ):
         assert not re.search(pattern, html), pattern
 
-    # It may name the env var, but only to state that it stays server-side.
+    # It may name the env var, but only to state that it stays server-side: the shell
+    # itself must never build an Authorization header or persist a token in the browser.
+    # Storage itself is fine (future "remember filters" features need it); storing a
+    # credential is not, so the pattern under test is a token assignment, not the API name.
     assert "GITHUB_TOKEN" in html
-    assert "服务端" in html
+    assert "Authorization:" not in html, "the shell must never build an Authorization header"
+    for banned in (
+        r"localStorage\.setItem\([^)]*token",
+        r"sessionStorage\.setItem\([^)]*token",
+        r"document\.cookie\s*=\s*[^;]*token",
+    ):
+        assert not re.search(banned, html, re.IGNORECASE), (
+            f"the shell must not store credentials: {banned}"
+        )
 
 
 def test_index_escapes_untrusted_text() -> None:
@@ -387,7 +524,7 @@ def test_workflow_example_is_valid_and_lean() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Console rendering regressions (Unsampled Bus Factor, unsupported host, wording)
+# Console rendering regressions (Unsampled Bus Factor, unsupported host, quota wording)
 # ---------------------------------------------------------------------------
 
 
@@ -406,7 +543,19 @@ def test_index_renders_unsampled_bus_factor_instead_of_zero() -> None:
 def test_index_distinguishes_unsupported_host_from_unmapped() -> None:
     html = INDEX_PATH.read_text(encoding="utf-8")
 
-    assert "unsupported_host" in html
+    # An unsupported host and an unmapped package are different failure modes and must take
+    # different branches in itemScore(), so neither is silently reported as "no score".
+    unsupported = html.find('verdict.reason === "unsupported_host"')
+    unmapped = html.find('item.status === "unmapped"')
+    assert unsupported != -1, "itemScore must branch on unsupported_host"
+    assert unmapped != -1, "itemScore must branch on unmapped"
+    assert unsupported < unmapped, "unsupported_host must be handled before the unmapped branch"
+    # The two branches return different structures: an unsupported host carries the host
+    # name in its sub-line, an unmapped package reports that no public repo exists.
+    for branch in ('sub: (mapping.repo_host || "非 GitHub 平台")', 'sub: "无公开仓库"'):
+        assert branch in html
+    # The user-facing explanation for an unsupported host is rendered next to the package
+    # row; this is a behaviour guard (the reason must surface, not just the score).
     assert "暂不支持" in html
     assert "暂不支持该托管平台" in html
 
@@ -415,10 +564,18 @@ def test_index_and_service_use_quota_exhausted_terminology() -> None:
     html = INDEX_PATH.read_text(encoding="utf-8")
     service_source = (REPO_ROOT / "src" / "deppulse" / "service.py").read_text(encoding="utf-8")
 
+    # The banned term must not come back on either surface.
     for text in (html, service_source):
         assert "限流" not in text
-        assert "配额耗尽" in text
+    # Backend copy is a contract: service.py must use the agreed term.
+    assert "配额耗尽" in service_source
+    # Console copy is also a contract: an exhausted upstream quota must tell the user that
+    # results may come from cache, not just flip a dot colour.
     assert "上游配额耗尽" in html
+    # The console must surface an exhausted upstream quota as its own warning state,
+    # driven by the quota payload rather than by any particular string.
+    assert "quota.rate_limited" in html
+    assert "quota.degraded_reason" in html
 
 
 def test_pyproject_declares_deppulse_console_script() -> None:

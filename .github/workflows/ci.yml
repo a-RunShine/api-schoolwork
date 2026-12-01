@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  checks:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync
+
+      - name: Ruff
+        run: uv run ruff check src tests
+
+      - name: Pytest
+        run: uv run pytest -q
+
+  layout-stability:
+    name: Layout stability
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 缺 Chrome 必须让这个 job 变红。以前靠 needs.checks.outputs.chrome 整 job skip，
+      # 而 skipped 在分支保护里算成功，等于什么都没查还是绿的。
+      - name: Detect Chrome
+        run: |
+          set -euo pipefail
+          found=""
+          for candidate in google-chrome google-chrome-stable chromium chromium-browser \
+            /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium \
+            /usr/bin/chromium-browser /opt/google/chrome/google-chrome /snap/bin/chromium; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+              found="$(command -v "$candidate")"
+              break
+            fi
+          done
+          if [ -z "$found" ]; then
+            echo "::error::No Chrome/Chromium on this runner; layout stability check cannot run."
+            echo "Chrome not found, layout stability check FAILED (not skipped)." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "CHROME_PATH=$found" >> "$GITHUB_ENV"
+          echo "Chrome: $found ($("$found" --version 2>/dev/null || echo 'version unknown'))"
+          echo "Chrome found at $found, layout stability check will run." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync
+
+      # 脚本用 Node 内置 WebSocket 直接走 CDP，需要 Node 22+。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # 固定 5 条历史扫描：历史面板的高度取决于记录条数，数据一样比较才有意义。
+      - name: Seed layout database
+        run: node scripts/check_layout_stability.mjs --seed-db "$RUNNER_TEMP/layout.db"
+
+      - name: Start server
+        timeout-minutes: 10
+        env:
+          DEPPULSE_DB_PATH: ${{ runner.temp }}/layout.db
+        run: |
+          set -euo pipefail
+          uv run uvicorn deppulse.app:app --host 127.0.0.1 --port 8765 > "$RUNNER_TEMP/server.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8765/api/health >/dev/null; then
+              echo "DepPulse healthy after $attempt attempt(s)."
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::DepPulse did not become healthy within 60s"
+          cat "$RUNNER_TEMP/server.log"
+          exit 1
+
+      - name: Check layout stability
+        timeout-minutes: 10
+        env:
+          # 连上面刚起的服务；不给 GITHUB_TOKEN，服务以匿名模式运行。
+          DP_URL: http://127.0.0.1:8765/
+        run: node scripts/check_layout_stability.mjs
+
+      - name: Stop server
+        if: always()
+        run: pkill -f "uvicorn deppulse.app:app" || true

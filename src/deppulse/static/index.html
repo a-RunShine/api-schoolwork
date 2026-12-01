@@ -46,7 +46,6 @@
   --radius-card: 10px;
 
   --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --dur-fast: 0.14s;
   --dur-base: 0.22s;
   --dur-slow: 0.34s;
@@ -84,13 +83,12 @@
     --border-danger: #4E2C2C;
     --info: #7BA3C9;
     --bg-info: #1E2A36;
-    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.24);
+    --shadow-card: none;
     --ring: 0 0 0 3px rgba(123, 163, 201, 0.22);
     --text-success: #6BB88F;
     --text-warning: #D9A452;
     --text-danger: #DF7676;
   }
-  .card, .table-wrap, .cmp-scroll, .detail.card { box-shadow: none; }
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -206,7 +204,7 @@ textarea, input[type="text"], select {
   color: var(--text-body); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: var(--radius);
   padding: 9px 11px; outline: none;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
 ::placeholder { color: var(--text-muted); opacity: 1; }
 textarea:focus, input[type="text"]:focus, select:focus {
@@ -221,7 +219,7 @@ button {
   font-size: 13px; color: var(--text-body); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-radius: var(--radius);
   padding: 7px 13px; display: inline-flex; align-items: center; gap: 6px;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 button:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
 button:disabled { opacity: 0.45; cursor: default; }
@@ -246,7 +244,7 @@ button.icon-btn:hover:not(:disabled) { color: var(--text-primary); background: v
   font-size: 13px; color: var(--text-secondary); cursor: pointer;
   border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 7px 12px;
   background: var(--surface-2);
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
 }
 .filepick:hover { background: var(--surface-3); color: var(--text-primary); }
 .filepick:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
@@ -259,7 +257,7 @@ button.icon-btn:hover:not(:disabled) { color: var(--text-primary); background: v
   cursor: pointer; font-family: var(--font-mono); font-size: 12px;
   color: var(--text-secondary); background: var(--surface-1);
   border: 0; border-radius: 6px; padding: 3px 9px;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .chip:hover { color: var(--accent-link); background: var(--bg-accent); }
 
@@ -856,15 +854,19 @@ footer {
       authenticated: "已认证", unauthenticated: "匿名",
       degraded: "降级", rate_limited: "配额耗尽"
     }[quota.mode] || quota.mode || "未知";
-    var parts = [];
+    // 模式标签始终显示：底栏常驻，不能因为缺配额数字就整条消失。
+    var parts = [modeLabel];
     if (quota.degraded_reason) { parts.push(quota.degraded_reason); }
     else if (quota.rate_limited) { parts.push("上游配额耗尽，结果可能来自缓存"); }
     else if (quota.limit !== null && quota.limit !== undefined) {
       parts.push("剩余 " + num(quota.remaining) + " / " + num(quota.limit));
       if (quota.reset_at) { parts.push(fmtShort(quota.reset_at) + " 重置"); }
     }
-    $("statusbar").classList.toggle("hidden", !parts.length);
+    $("quota-text").classList.remove("hidden");
+    $("quota-dot").classList.remove("hidden");
     $("quota-text").textContent = parts.join(" · ");
+    // 底栏是 DESIGN.md 要求的常驻控件，任何情况下都不整条隐藏。
+    $("statusbar").classList.remove("hidden");
   }
 
   async function loadHealth() {
@@ -882,6 +884,8 @@ footer {
     try {
       renderQuota(await apiGet(API.quota));
     } catch (err) {
+      $("quota-text").classList.remove("hidden");
+      $("quota-dot").classList.remove("hidden");
       $("quota-text").textContent = "配额读取失败：" + err.message;
     }
   }
