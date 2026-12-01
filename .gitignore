@@ -33,3 +33,4 @@ build/stage/
 
 # Local agent scratch & ticket workspace
 .scratch/
+.oil-ui/

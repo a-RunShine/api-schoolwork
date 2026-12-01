@@ -83,7 +83,8 @@ def test_health_reports_token_configured_without_exposing_value(db_path) -> None
     assert "supersecret" not in response.text
 
 
-def test_repo_detail_returns_snapshot_verdict_and_quota(client: TestClient, db_path) -> None:
+def test_repo_detail_returns_snapshot_verdict_and_quota(db_path) -> None:
+    client = TestClient(create_app(db_path=db_path, now_fn=lambda: NOW))
     DepPulseStore(db_path).upsert_repository(_snapshot())
 
     response = client.get("/api/repos/301")
@@ -116,7 +117,7 @@ def test_repo_detail_marks_archived_repo_not_assessable(db_path) -> None:
 
 
 def test_repo_detail_reports_stale_cache_from_old_snapshot(db_path) -> None:
-    client = TestClient(create_app(db_path=db_path))
+    client = TestClient(create_app(db_path=db_path, now_fn=lambda: NOW))
     DepPulseStore(db_path).upsert_repository(
         _snapshot(fetched_at=NOW - timedelta(days=30))
     )

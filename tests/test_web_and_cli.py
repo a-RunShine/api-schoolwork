@@ -44,10 +44,10 @@ def test_index_returns_html_with_both_tabs_and_api_paths() -> None:
     assert "<!DOCTYPE html>" in html
     assert 'lang="zh-CN"' in html
     # Tab 1 — manifest scanner, Tab 2 — package compare.
-    assert "清单体检台" in html
-    assert "Manifest Scanner" in html
-    assert "多库横向对比" in html
-    assert "Package Compare" in html
+    assert "清单体检" in html
+    assert "横向对比" in html
+    assert "Manifest Scanner" not in html
+    assert "Package Compare" not in html
     # The console talks only to the documented public API routes.
     for path in ("/api/analyze/manifest", "/api/scans", "/api/packages/compare", "/api/quota"):
         assert path in html
@@ -59,11 +59,11 @@ def test_index_returns_html_with_both_tabs_and_api_paths() -> None:
 def test_index_covers_required_ui_vocabulary() -> None:
     html = _console_html()
 
-    for label in ("总包数", "去重仓库数", "已评估", "风险预警数", "不可评估 / 未映射"):
+    for label in ("个包", "个仓库", "项风险", "不可评估", "未映射"):
         assert label in html
-    for label in ("全部", "仅风险/异常", "未映射/不可评估"):
+    for label in ("全部", "风险", "无健康分"):
         assert label in html
-    for label in ("未映射", "不可评估", "Bus Factor", "previous_names"):
+    for label in ("未映射", "不可评估", "维护集中度", "previous_names"):
         assert label in html
 
     # Sample manifests and quick presets must be built in (offline demo).
@@ -395,9 +395,10 @@ def test_index_renders_unsampled_bus_factor_instead_of_zero() -> None:
     html = INDEX_PATH.read_text(encoding="utf-8")
 
     # Both renderDetail and renderCompare must guard on a missing sample.
-    assert html.count("未采样 / 数据不可得") >= 2
+    assert html.count("未采样") >= 2
     assert "recent_human_commits === null" in html
     assert "recent_human_commits === undefined" in html
+    assert "recent_human_commits !== null" in html
     assert "0 次人类提交" not in html
     assert "— 次人类提交" not in html
 
@@ -406,8 +407,8 @@ def test_index_distinguishes_unsupported_host_from_unmapped() -> None:
     html = INDEX_PATH.read_text(encoding="utf-8")
 
     assert "unsupported_host" in html
-    assert "— 暂不支持" in html
-    assert "当前仅支持 GitHub 仓库" in html
+    assert "暂不支持" in html
+    assert "暂不支持该托管平台" in html
 
 
 def test_index_and_service_use_quota_exhausted_terminology() -> None:
