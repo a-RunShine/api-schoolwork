@@ -46,6 +46,35 @@ def test_all_actions_are_pinned_to_version_tags() -> None:
             assert ref.startswith("v"), f"{job_name}: {uses} should use a v* tag, got {ref}"
 
 
+def test_actions_use_node24_runtimes() -> None:
+    """Pin the minimum majors that ship on node24.
+
+    GitHub deprecated node20 actions and now force-runs them on node24, which
+    produces a warning on every run. These floors are the first major of each
+    action that ships node24 natively; lowering one brings the warning back.
+    """
+    floors = {
+        "actions/checkout": 5,
+        "actions/setup-node": 5,
+        "astral-sh/setup-uv": 7,
+    }
+
+    for job_name, job in _workflow()["jobs"].items():
+        for step in _steps(job):
+            uses = step.get("uses")
+            if uses is None:
+                continue
+            action, _, ref = uses.partition("@")
+            floor = floors.get(action)
+            if floor is None:
+                continue
+            major = int(ref.lstrip("v").split(".")[0])
+            assert major >= floor, (
+                f"{job_name}: {action}@{ref} runs on node20; "
+                f"v{floor} or newer is required"
+            )
+
+
 def test_workflow_has_no_hardcoded_credentials() -> None:
     text = WORKFLOW_PATH.read_text(encoding="utf-8")
 

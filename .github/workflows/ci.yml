@@ -10,10 +10,10 @@ jobs:
     name: Lint and test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
           enable-cache: true
@@ -32,7 +32,7 @@ jobs:
     needs: checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # 缺 Chrome 必须让这个 job 变红。以前靠 needs.checks.outputs.chrome 整 job skip，
       # 而 skipped 在分支保护里算成功，等于什么都没查还是绿的。
@@ -58,7 +58,7 @@ jobs:
           echo "Chrome found at $found, layout stability check will run." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
           enable-cache: true
@@ -67,9 +67,12 @@ jobs:
         run: uv sync
 
       # 脚本用 Node 内置 WebSocket 直接走 CDP，需要 Node 22+。
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
+          # v5 会依据 package.json 的 packageManager 字段自动开缓存；本仓库没有
+          # package.json，显式关掉免得行为随默认值变化。
+          package-manager-cache: false
 
       # 固定 5 条历史扫描：历史面板的高度取决于记录条数，数据一样比较才有意义。
       - name: Seed layout database
