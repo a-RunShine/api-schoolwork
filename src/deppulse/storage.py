@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from deppulse.models import (
     ManifestScanResult,
     ManifestScanSummary,
@@ -431,7 +433,12 @@ class DepPulseStore:
             ).fetchone()
         if row is None:
             return None
-        return ManifestScanResult.model_validate_json(row["result_json"])
+        try:
+            return ManifestScanResult.model_validate_json(row["result_json"])
+        except ValidationError:
+            # Rows written before the AssessmentOutcome contract are not servable.
+            # Treat them as missing rather than turning a history request into a 500.
+            return None
 
     def list_scans(self, limit: int = 20) -> list[ManifestScanSummary]:
         """Return scan summaries ordered newest first."""

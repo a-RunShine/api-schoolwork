@@ -251,6 +251,61 @@ def test_scan_result_json_is_queryable_sqlite(tmp_path) -> None:
     assert row[0] == "package.json"
     assert json.loads(row[1])["scan_id"] == "scan-1"
 
+def test_legacy_scan_payload_is_missing_instead_of_crashing(tmp_path) -> None:
+    path = tmp_path / "cache.db"
+    store = DepPulseStore(path)
+    legacy = {
+        "scan_id": "legacy",
+        "manifest_type": "package.json",
+        "filename": "package.json",
+        "ecosystem": "npm",
+        "total_packages": 1,
+        "assessed_count": 1,
+        "not_assessable_count": 0,
+        "unmapped_count": 0,
+        "flagged_count": 0,
+        "unique_repos_count": 1,
+        "degraded": False,
+        "created_at": NOW.isoformat(),
+        "assessed_at": NOW.isoformat(),
+        "items": [
+            {
+                "package": {"ecosystem": "npm", "name": "request", "version": "2.88.2"},
+                "status": "assessed",
+                "verdict": {"assessable": True, "score": 82},
+            }
+        ],
+        "quota": None,
+    }
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """
+            INSERT INTO manifest_scans (
+                scan_id, manifest_type, filename, ecosystem, total_packages,
+                assessed_count, not_assessable_count, unmapped_count, flagged_count,
+                unique_repos_count, degraded, created_at, result_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy",
+                "package.json",
+                "package.json",
+                "npm",
+                1,
+                1,
+                0,
+                0,
+                0,
+                1,
+                0,
+                NOW.isoformat(),
+                json.dumps(legacy),
+            ),
+        )
+
+    assert store.get_scan("legacy") is None
+
+
 def test_unsampled_human_commit_count_round_trips_as_none(store: DepPulseStore) -> None:
     store.upsert_repository(
         _snapshot(recent_human_commits=None, unique_human_authors=None, top_author_share=None)

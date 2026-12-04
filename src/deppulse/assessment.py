@@ -42,17 +42,13 @@ def evaluate_risk_flags(
     assessed_at: datetime,
     *,
     mapping: PackageMapping | None = None,
-    is_deprecated: bool = False,
-    is_yanked: bool = False,
-    deprecated_reason: str | None = None,
-    yanked_reason: str | None = None,
 ) -> list[RiskFlag]:
     """Evaluate discrete supply-chain Risk Flags without altering the 4-dim health score."""
     flags: list[RiskFlag] = []
-    deprecated = is_deprecated or (mapping.is_deprecated if mapping is not None else False)
-    yanked = is_yanked or (mapping.is_yanked if mapping is not None else False)
-    dep_reason = deprecated_reason or (mapping.deprecated_reason if mapping is not None else None)
-    yank_reason = yanked_reason or (mapping.yanked_reason if mapping is not None else None)
+    deprecated = mapping.is_deprecated if mapping is not None else False
+    yanked = mapping.is_yanked if mapping is not None else False
+    dep_reason = mapping.deprecated_reason if mapping is not None else None
+    yank_reason = mapping.yanked_reason if mapping is not None else None
 
     if snapshot is not None and snapshot.is_archived:
         flags.append(
@@ -176,27 +172,14 @@ def assess_package(
 
     if snapshot is not None:
         scoring = evaluate_repo_health(snapshot, frozen_assessed_at)
-        if scoring.verdict is not None:
-            return AssessmentOutcome(
-                status="assessed",
-                verdict=scoring.verdict,
-                risk_flags=risk_flags,
-                degradation=degradation,
-                message=_monorepo_note(package, sibling_names),
-            )
-        return AssessmentOutcome(
-            status="not_assessable",
-            reason=scoring.reason,
-            risk_flags=risk_flags,
-            message=_not_assessable_message(scoring),
+        return _outcome_from_scoring(
+            scoring,
+            risk_flags,
+            degradation=degradation,
+            assessed_message=_monorepo_note(package, sibling_names),
         )
 
-    return AssessmentOutcome(
-        status="degraded",
-        risk_flags=risk_flags,
-        degradation=degradation
-        or Degradation(code="upstream_unavailable", message=UPSTREAM_UNAVAILABLE_MESSAGE),
-    )
+    return _degraded_outcome(risk_flags, degradation)
 
 
 def assess_repository(
@@ -207,26 +190,45 @@ def assess_repository(
 ) -> AssessmentOutcome:
     """Classify a repository detail result with the same AssessmentOutcome contract."""
     if snapshot is None:
-        return AssessmentOutcome(
-            status="degraded",
-            degradation=degradation
-            or Degradation(code="upstream_unavailable", message=UPSTREAM_UNAVAILABLE_MESSAGE),
-        )
+        return _degraded_outcome([], degradation)
 
-    scoring = evaluate_repo_health(snapshot, ensure_utc(assessed_at))
-    risk_flags = evaluate_risk_flags(snapshot, ensure_utc(assessed_at))
+    frozen_assessed_at = ensure_utc(assessed_at)
+    scoring = evaluate_repo_health(snapshot, frozen_assessed_at)
+    risk_flags = evaluate_risk_flags(snapshot, frozen_assessed_at)
+    return _outcome_from_scoring(scoring, risk_flags, degradation=degradation)
+
+
+def _outcome_from_scoring(
+    scoring: ScoringResult,
+    risk_flags: list[RiskFlag],
+    *,
+    degradation: Degradation | None = None,
+    assessed_message: str | None = None,
+) -> AssessmentOutcome:
     if scoring.verdict is not None:
         return AssessmentOutcome(
             status="assessed",
             verdict=scoring.verdict,
             risk_flags=risk_flags,
             degradation=degradation,
+            message=assessed_message,
         )
     return AssessmentOutcome(
         status="not_assessable",
         reason=scoring.reason,
         risk_flags=risk_flags,
         message=_not_assessable_message(scoring),
+    )
+
+
+def _degraded_outcome(
+    risk_flags: list[RiskFlag], degradation: Degradation | None
+) -> AssessmentOutcome:
+    return AssessmentOutcome(
+        status="degraded",
+        risk_flags=risk_flags,
+        degradation=degradation
+        or Degradation(code="upstream_unavailable", message=UPSTREAM_UNAVAILABLE_MESSAGE),
     )
 
 

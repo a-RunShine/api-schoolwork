@@ -166,6 +166,25 @@ def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[
     return matches
 
 
+def _package_label(item: dict[str, Any]) -> str:
+    package = item.get("package") or {}
+    label = str(package.get("name") or "?")
+    if package.get("version"):
+        label += "@" + str(package["version"])
+    return label
+
+
+def _outcome_notes(result: dict[str, Any]) -> list[str]:
+    notes: list[str] = []
+    for item in result.get("items") or []:
+        outcome = _outcome(item)
+        degradation = outcome.get("degradation") or {}
+        message = degradation.get("message") or outcome.get("message")
+        if message:
+            notes.append(f"  - {_package_label(item)}: {message}")
+    return notes
+
+
 def _score_cell(item: dict[str, Any]) -> str:
     outcome = _outcome(item)
     status = outcome.get("status")
@@ -173,7 +192,7 @@ def _score_cell(item: dict[str, Any]) -> str:
     if status == "unmapped":
         return "未映射"
     if status == "degraded":
-        return "— 数据不可用"
+        return "— 降级"
     if status == "not_assessable":
         if outcome.get("reason") == "unsupported_host":
             return "— 暂不支持"
@@ -209,16 +228,12 @@ def render_text(result: dict[str, Any], matches: Sequence[dict[str, Any]]) -> st
     headers = ("包", "仓库", "健康分", "等级", "风险标签")
     rows: list[tuple[str, ...]] = []
     for item in result.get("items") or []:
-        package = item.get("package") or {}
         mapping = item.get("mapping") or {}
         outcome = _outcome(item)
         verdict = outcome.get("verdict") or {}
-        label = str(package.get("name") or "?")
-        if package.get("version"):
-            label += "@" + str(package["version"])
         rows.append(
             (
-                label,
+                _package_label(item),
                 str(mapping.get("repo_full_name") or "未映射"),
                 _score_cell(item),
                 str(verdict.get("grade") or "-"),
@@ -241,6 +256,12 @@ def render_text(result: dict[str, Any], matches: Sequence[dict[str, Any]]) -> st
     lines.append("  ".join("-" * widths[index] for index in range(len(headers))))
     for row in rows:
         lines.append("  ".join(row[index].ljust(widths[index]) for index in range(len(headers))))
+
+    notes = _outcome_notes(result)
+    if notes:
+        lines.append("")
+        lines.append("状态说明：")
+        lines.extend(notes)
 
     lines.append("")
     if matches:

@@ -78,5 +78,5 @@ RepoDetailResponse: { repository: RepoSnapshot, outcome: AssessmentOutcome,
 ## Further Notes
 
 - Canonical vocabulary: [GLOSSARY.md](../../GLOSSARY.md)
-- Architecture Decision Records: [0001](../adr/0001-community-heat-as-snapshot.md), [0002](../adr/0002-issue-closure-rate-via-search.md), [0003](../adr/0003-repo-identity-by-id.md), [0004](../adr/0004-graphql-batch-enrichment-with-rest-301-fallback.md), [0005](../adr/0005-deps-dev-plus-versioned-registry-mapping.md)
+- Architecture Decision Records: [0001](../adr/0001-community-heat-as-snapshot.md), [0002](../adr/0002-issue-closure-rate-via-search.md), [0003](../adr/0003-repo-identity-by-id.md), [0004](../adr/0004-graphql-batch-enrichment-with-rest-301-fallback.md), [0005](../adr/0005-deps-dev-plus-versioned-registry-mapping.md), [0006](../adr/0006-assessment-outcome-as-single-result.md)
 - Feasibility research: [2026-11-25-deppulse-feasibility.md](../research/2026-11-25-deppulse-feasibility.md)

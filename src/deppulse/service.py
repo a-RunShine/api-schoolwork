@@ -254,6 +254,10 @@ class DepPulseService:
                     + " 数据降级: "
                     + item.outcome.degradation.message
                 )
+            elif item.outcome.message and item.outcome.status != "assessed":
+                notes.append(
+                    "- " + _code(item.package.name) + " 状态说明: " + item.outcome.message
+                )
         if notes:
             lines.extend(["", "## 备注", "", *notes])
 

@@ -40,6 +40,7 @@ UI_GLOSSARY_TERMS = (
     "未映射",
     "不可评估",
     "已归档",
+    "降级",
 )
 # 词表里有、但界面不直接显示的概念：健康等级/维度/权重/归一 是后端计算用语，
 # 凭证/占位符/取数/快照 是数据获取概念，包/依赖清单/替代包/仓库/所有者/仓库标识 是
@@ -60,6 +61,8 @@ UI_GLOSSARY_EXCLUDED = (
     "仓库",
     "所有者",
     "仓库标识",
+    "评估结果",
+    "已评估",
 )
 
 # ---------------------------------------------------------------------------
@@ -405,6 +408,49 @@ def test_cli_clean_manifest_exits_zero_with_text_output(tmp_path) -> None:
     assert "request/request" in out
     assert "82" in out
     assert err == ""
+
+
+def test_cli_text_shows_degradation_reason(tmp_path) -> None:
+    payload = _scan_payload()
+    payload["items"][0]["outcome"] = {
+        "status": "degraded",
+        "reason": None,
+        "verdict": None,
+        "risk_flags": [],
+        "degradation": {
+            "code": "upstream_unavailable",
+            "message": "GITHUB_TOKEN 未配置，无法执行 GraphQL 批量取数",
+        },
+        "message": None,
+    }
+
+    code, out, _err = _run(
+        tmp_path, handler=lambda request: httpx.Response(200, json=payload)
+    )
+
+    assert code == cli.EXIT_OK
+    assert "降级" in out
+    assert "GITHUB_TOKEN 未配置" in out
+
+
+def test_cli_text_shows_not_assessable_message(tmp_path) -> None:
+    payload = _scan_payload()
+    payload["items"][0]["outcome"] = {
+        "status": "not_assessable",
+        "reason": "unsupported_host",
+        "verdict": None,
+        "risk_flags": [],
+        "degradation": None,
+        "message": "仓库托管于 gitlab.com，当前仅支持 GitHub 仓库健康度取数",
+    }
+
+    code, out, _err = _run(
+        tmp_path, handler=lambda request: httpx.Response(200, json=payload)
+    )
+
+    assert code == cli.EXIT_OK
+    assert "暂不支持" in out
+    assert "仓库托管于 gitlab.com" in out
 
 
 def test_cli_fails_on_archived_flag(tmp_path) -> None:

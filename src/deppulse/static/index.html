@@ -943,12 +943,12 @@ footer {
     }
     if (outcome.status === "degraded") {
       var degraded = outcome.degradation || {};
-      return { text: "数据不可用", cls: "na", sub: degraded.message || "上游取数失败" };
+      return { text: "降级", cls: "na", sub: degraded.message || "上游取数失败" };
     }
     if (outcome.status === "not_assessable") {
       return {
         text: "不可评估", cls: "na",
-        sub: outcome.reason === "archived" ? "仓库已归档" : "快照数据不足"
+        sub: outcome.message || (outcome.reason === "archived" ? "仓库已归档" : "快照数据不足")
       };
     }
     if (!verdict || verdict.score === null || verdict.score === undefined) {
@@ -1201,6 +1201,8 @@ footer {
           (previousNames.length
             ? '<div class="note">历史名称：' + esc(previousNames.join(" → ")) + "</div>" : "") +
           (outcome.degradation ? '<div class="note warn">降级原因：' + esc(outcome.degradation.message) + "</div>" : "") +
+          (outcome.message && outcome.status !== "assessed"
+            ? '<div class="note">' + esc(outcome.message) + "</div>" : "") +
         "</div>" +
         "<div>" +
           '<div class="section"><h3>替代方案</h3>' + alternativesHtml(item) + "</div>" +
@@ -1327,7 +1329,7 @@ footer {
       return "暂不支持 " + (mapping.repo_host || "该托管平台");
     }
     if (outcome.status === "unmapped") { return "未映射"; }
-    if (outcome.status === "degraded") { return "数据不可用"; }
+    if (outcome.status === "degraded") { return "降级"; }
     if (outcome.status === "not_assessable") { return "不可评估"; }
     return "";
   }
