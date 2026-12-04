@@ -169,8 +169,13 @@ def test_index_exposes_required_ui_structures() -> None:
     for filter_key in ("all", "risk", "unmapped"):
         assert f'data-filter="{filter_key}"' in html
 
-    # Rows are classified by status and verdict reason, not by their rendered text.
-    for marker in ('item.status === "unmapped"', "!verdict.assessable"):
+    # Rows are classified by the single outcome status and reason, never by old
+    # item-level fields.
+    for marker in (
+        'outcome.status === "unmapped"',
+        'outcome.reason === "unsupported_host"',
+        "item.outcome",
+    ):
         assert marker in html
 
     # Author concentration must appear in both render passes: a plain count would stay
@@ -324,7 +329,6 @@ def _scan_payload(*, flags: list[dict] | None = None, score: int | None = 82) ->
         "items": [
             {
                 "package": {"ecosystem": "npm", "name": "request", "version": "2.88.2"},
-                "status": "assessed",
                 "mapping": {
                     "ecosystem": "npm",
                     "name": "request",
@@ -333,19 +337,25 @@ def _scan_payload(*, flags: list[dict] | None = None, score: int | None = 82) ->
                     "database_id": 10101,
                 },
                 "repository": {"database_id": 10101, "full_name": "request/request"},
-                "verdict": {
-                    "assessable": True,
-                    "score": score,
-                    "grade": "良好",
-                    "profile": {
-                        "activity": 80,
-                        "maintenance": 70,
-                        "community": 60,
-                        "freshness": 50,
+                "outcome": {
+                    "status": "assessed",
+                    "reason": None,
+                    "verdict": {
+                        "score": score,
+                        "grade": "良好",
+                        "grade_note": "活跃维护，可以放心依赖。",
+                        "profile": {
+                            "activity": 80,
+                            "maintenance": 70,
+                            "community": 60,
+                            "freshness": 50,
+                        },
+                        "assessed_at": NOW.isoformat(),
                     },
                     "risk_flags": risk_flags,
+                    "degradation": None,
+                    "message": None,
                 },
-                "risk_flags": risk_flags,
                 "alternatives": [],
             }
         ],
@@ -470,7 +480,7 @@ def test_cli_json_output_is_full_scan(tmp_path) -> None:
     assert code == cli.EXIT_OK
     payload = json.loads(out)
     assert payload["scan_id"] == "scan123"
-    assert payload["items"][0]["verdict"]["score"] == 82
+    assert payload["items"][0]["outcome"]["verdict"]["score"] == 82
 
 
 def test_cli_markdown_output_requests_export(tmp_path) -> None:
@@ -545,8 +555,8 @@ def test_index_distinguishes_unsupported_host_from_unmapped() -> None:
 
     # An unsupported host and an unmapped package are different failure modes and must take
     # different branches in itemScore(), so neither is silently reported as "no score".
-    unsupported = html.find('verdict.reason === "unsupported_host"')
-    unmapped = html.find('item.status === "unmapped"')
+    unsupported = html.find('outcome.reason === "unsupported_host"')
+    unmapped = html.find('outcome.status === "unmapped"')
     assert unsupported != -1, "itemScore must branch on unsupported_host"
     assert unmapped != -1, "itemScore must branch on unmapped"
     assert unsupported < unmapped, "unsupported_host must be handled before the unmapped branch"
@@ -585,15 +595,13 @@ def test_pyproject_declares_deppulse_console_script() -> None:
     assert 'deppulse = "deppulse.cli:main"' in pyproject
 
 
-def test_cli_deduplicates_matching_flag_present_on_item_and_verdict(tmp_path) -> None:
+def test_cli_reads_risk_flags_only_from_outcome(tmp_path) -> None:
     flag = _flag("deprecated", "包已弃用")
     payload = _scan_payload(flags=[flag])
-    payload["items"][0]["verdict"]["risk_flags"] = [flag]
     code, out, err = _run(tmp_path, handler=lambda request: httpx.Response(200, json=payload))
 
     assert code == cli.EXIT_RISK
     assert "- request: deprecated\n" in out
-    assert "deprecated, deprecated" not in out
     assert "request(deprecated)" in err
 
 

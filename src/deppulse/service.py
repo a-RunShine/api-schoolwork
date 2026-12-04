@@ -9,12 +9,17 @@ from datetime import datetime
 from typing import Any
 
 from deppulse.alternatives import suggest_alternatives
+from deppulse.assessment import (
+    REPO_NOT_FOUND_MESSAGE,
+    assess_package,
+    assess_repository,
+)
 from deppulse.clients.github import GitHubEnrichmentClient
 from deppulse.clients.mapping import PackageMapperClient, deduplicate_repo_slugs
 from deppulse.manifests import parse_manifest_result
 from deppulse.models import (
+    Degradation,
     Ecosystem,
-    HealthVerdict,
     ManifestItemResult,
     ManifestScanResult,
     PackageCompareResponse,
@@ -24,12 +29,9 @@ from deppulse.models import (
     RepoDetailResponse,
     RepoSnapshot,
 )
-from deppulse.scoring import evaluate_repo_health, evaluate_risk_flags
 from deppulse.storage import DepPulseStore
 from deppulse.utils import default_now, ensure_utc
 
-GITHUB_HOST = "github.com"
-UNSUPPORTED_HOST_ERROR = "仓库托管于 {host}，当前仅支持 GitHub 仓库健康度取数"
 BUS_FACTOR_UNSAMPLED = "未采样"
 
 MAX_COMPARE_PACKAGES = 4
@@ -86,7 +88,7 @@ class DepPulseService:
         parsed = parse_manifest_result(content, manifest_type=manifest_type, filename=filename)
         assessed_at = self._now_fn()
 
-        items, quota, unique_repos_count, degraded = await self._assess_packages(
+        items, quota, unique_repos_count = await self._assess_packages(
             parsed.packages, use_cache=use_cache, assessed_at=assessed_at
         )
 
@@ -100,9 +102,9 @@ class DepPulseService:
             assessed_count=counts["assessed"],
             not_assessable_count=counts["not_assessable"],
             unmapped_count=counts["unmapped"],
-            flagged_count=sum(1 for item in items if item.risk_flags),
+            flagged_count=sum(1 for item in items if item.outcome.risk_flags),
             unique_repos_count=unique_repos_count,
-            degraded=bool(degraded or quota.degraded),
+            degraded=bool(_scan_degraded(items) or quota.degraded),
             created_at=assessed_at,
             assessed_at=assessed_at,
             items=items,
@@ -123,7 +125,7 @@ class DepPulseService:
         assessed_at = self._now_fn()
         packages = [PackageRef(ecosystem=ecosystem, name=name) for name in cleaned]
 
-        items, quota, _unique_repos_count, _degraded = await self._assess_packages(
+        items, quota, _unique_repos_count = await self._assess_packages(
             packages, use_cache=use_cache, assessed_at=assessed_at
         )
 
@@ -159,10 +161,9 @@ class DepPulseService:
             else:
                 snapshot = self._store.upsert_repository(fetched)
 
-        verdict = evaluate_repo_health(snapshot, assessed_at=assessed_at)
         return RepoDetailResponse(
             repository=snapshot,
-            verdict=verdict,
+            outcome=assess_repository(snapshot, assessed_at),
             cache_stale=not self._store.repository_is_fresh(snapshot, now=assessed_at),
             quota=quota,
         )
@@ -193,19 +194,20 @@ class DepPulseService:
         ]
 
         for item in scan.items:
-            verdict = item.verdict
+            outcome = item.outcome
+            verdict = outcome.verdict
             snapshot = item.repository
             lines.append(
                 "| "
                 + " | ".join(
                     [
                         _cell(f"{item.package.name}@{item.package.version or 'latest'}"),
-                        _cell(item.status),
+                        _cell(outcome.status),
                         _cell(verdict.score if verdict is not None else None),
                         _cell(verdict.grade if verdict is not None else None),
                         _cell(snapshot.database_id if snapshot is not None else None),
                         _cell(_bus_factor_cell(snapshot)),
-                        _cell(", ".join(flag.label for flag in item.risk_flags)),
+                        _cell(", ".join(flag.label for flag in outcome.risk_flags)),
                         _cell(", ".join(alt.name for alt in item.alternatives)),
                     ]
                 )
@@ -238,9 +240,19 @@ class DepPulseService:
                     + " 与其他包共享仓库: "
                     + ", ".join(item.monorepo_shared_with)
                 )
-            if item.status == "degraded" and item.error:
+            if item.outcome.status == "degraded" and item.outcome.degradation is not None:
                 notes.append(
-                    "- " + _code(item.package.name) + " 降级原因: " + item.error
+                    "- "
+                    + _code(item.package.name)
+                    + " 降级原因: "
+                    + item.outcome.degradation.message
+                )
+            elif item.outcome.degradation is not None:
+                notes.append(
+                    "- "
+                    + _code(item.package.name)
+                    + " 数据降级: "
+                    + item.outcome.degradation.message
                 )
         if notes:
             lines.extend(["", "## 备注", "", *notes])
@@ -255,12 +267,12 @@ class DepPulseService:
         *,
         use_cache: bool,
         assessed_at: datetime,
-    ) -> tuple[list[ManifestItemResult], QuotaStatus, int, bool]:
+    ) -> tuple[list[ManifestItemResult], QuotaStatus, int]:
         mappings = await self._resolve_mappings(
             packages, use_cache=use_cache, assessed_at=assessed_at
         )
         groups = deduplicate_repo_slugs(mappings)
-        snapshots_by_slug, degraded, quota = await self._resolve_repositories(
+        snapshots_by_slug, degradations_by_slug, quota = await self._resolve_repositories(
             groups, assessed_at=assessed_at
         )
 
@@ -270,12 +282,12 @@ class DepPulseService:
                 mapping,
                 groups=groups,
                 snapshots_by_slug=snapshots_by_slug,
-                quota=quota,
+                degradations_by_slug=degradations_by_slug,
                 assessed_at=assessed_at,
             )
             for package, mapping in zip(packages, mappings, strict=True)
         ]
-        return items, quota, len(groups), degraded
+        return items, quota, len(groups)
 
     async def _resolve_mappings(
         self,
@@ -314,10 +326,10 @@ class DepPulseService:
         groups: dict[str, list[PackageMapping]],
         *,
         assessed_at: datetime,
-    ) -> tuple[dict[str, RepoSnapshot], bool, QuotaStatus]:
+    ) -> tuple[dict[str, RepoSnapshot], dict[str, Degradation], QuotaStatus]:
         quota = self._base_quota()
         if not groups:
-            return {}, False, quota
+            return {}, {}, quota
 
         fresh: dict[str, RepoSnapshot] = {}
         stale: dict[str, RepoSnapshot] = {}
@@ -336,7 +348,6 @@ class DepPulseService:
                 to_fetch.append(_preferred_slug(mappings, fallback=slug))
 
         fetched: dict[str, RepoSnapshot] = {}
-        degraded = False
         if to_fetch:
             fetched_by_slug, quota, _redirects = await self._github.fetch_repositories(
                 to_fetch, existing_by_slug=stale or None
@@ -344,20 +355,21 @@ class DepPulseService:
             for slug, snapshot in fetched_by_slug.items():
                 stored = self._store.upsert_repository(snapshot)
                 fetched[slug.strip().strip("/").lower()] = stored
-            degraded = quota.degraded
 
         snapshots: dict[str, RepoSnapshot] = {}
+        degradations: dict[str, Degradation] = {}
         for slug in groups:
             snapshot = fresh.get(slug) or fetched.get(slug) or stale.get(slug)
             if snapshot is None:
+                degradations[slug] = _missing_snapshot_degradation(quota)
                 continue
             snapshots[slug] = snapshot
             if slug not in fresh and slug not in fetched:
-                degraded = True
+                degradations[slug] = _stale_snapshot_degradation(quota)
 
         if not to_fetch:
             quota = self._base_quota()
-        return snapshots, degraded, quota
+        return snapshots, degradations, quota
 
     def _repository_from_mapping_ids(
         self, mappings: list[PackageMapping]
@@ -377,7 +389,7 @@ class DepPulseService:
         *,
         groups: dict[str, list[PackageMapping]],
         snapshots_by_slug: dict[str, RepoSnapshot],
-        quota: QuotaStatus,
+        degradations_by_slug: dict[str, Degradation],
         assessed_at: datetime,
     ) -> ManifestItemResult:
         alternatives, alternatives_note = suggest_alternatives(package.ecosystem, package.name)
@@ -389,60 +401,26 @@ class DepPulseService:
             if len(group) > 1 and len(names) > 1:
                 shared_with = sorted(name for name in names if name != package.name)
 
-        common: dict[str, Any] = {
-            "package": package,
-            "mapping": mapping,
-            "alternatives": alternatives,
-            "alternatives_note": alternatives_note,
-            "monorepo_shared_with": shared_with,
-        }
-
-        if mapping.repo_full_name and mapping.repo_host and mapping.repo_host != GITHUB_HOST:
-            # A resolved repository on a non-GitHub forge is Not Assessable, never Unmapped.
-            host = mapping.repo_host
-            flags = evaluate_risk_flags(None, assessed_at, mapping=mapping)
-            return ManifestItemResult(
-                **common,
-                status="not_assessable",
-                verdict=HealthVerdict(
-                    assessable=False,
-                    reason="unsupported_host",
-                    score=None,
-                    risk_flags=flags,
-                    assessed_at=assessed_at,
-                ),
-                risk_flags=flags,
-                error=UNSUPPORTED_HOST_ERROR.format(host=host),
-            )
-
-        if not mapping.repo_full_name:
-            return ManifestItemResult(
-                **common,
-                status="unmapped",
-                verdict=None,
-                risk_flags=evaluate_risk_flags(None, assessed_at, mapping=mapping),
-            )
-
         snapshot = snapshots_by_slug.get(slug)
         if snapshot is not None:
             mapping = self._sync_mapping_database_id(mapping, snapshot)
-            common["mapping"] = mapping
-            verdict = evaluate_repo_health(snapshot, assessed_at, mapping=mapping)
-            return ManifestItemResult(
-                **common,
-                status="assessed" if verdict.assessable else "not_assessable",
-                repository=snapshot,
-                verdict=verdict,
-                risk_flags=verdict.risk_flags,
-            )
 
+        outcome = assess_package(
+            package,
+            mapping,
+            snapshot,
+            sibling_names=shared_with,
+            degradation=degradations_by_slug.get(slug),
+            assessed_at=assessed_at,
+        )
         return ManifestItemResult(
-            **common,
-            status="degraded",
-            repository=None,
-            verdict=None,
-            risk_flags=evaluate_risk_flags(None, assessed_at, mapping=mapping),
-            error=quota.degraded_reason,
+            package=package,
+            mapping=mapping,
+            repository=snapshot,
+            outcome=outcome,
+            alternatives=alternatives,
+            alternatives_note=alternatives_note,
+            monorepo_shared_with=shared_with,
         )
 
     def _sync_mapping_database_id(
@@ -499,10 +477,31 @@ def _normalize_compare_names(names: list[str]) -> list[str]:
     return cleaned
 
 
+def _stale_snapshot_degradation(quota: QuotaStatus) -> Degradation:
+    if quota.degraded_reason:
+        message = "上游取数失败，使用缓存快照：" + quota.degraded_reason
+    else:
+        message = "上游取数失败，使用缓存快照。"
+    return Degradation(code="stale_cache", message=message)
+
+
+def _missing_snapshot_degradation(quota: QuotaStatus) -> Degradation:
+    if quota.degraded_reason:
+        return Degradation(code="upstream_unavailable", message=quota.degraded_reason)
+    return Degradation(code="repo_not_found", message=REPO_NOT_FOUND_MESSAGE)
+
+
+def _scan_degraded(items: list[ManifestItemResult]) -> bool:
+    return any(
+        item.outcome.status == "degraded" or item.outcome.degradation is not None
+        for item in items
+    )
+
+
 def _count_statuses(items: list[ManifestItemResult]) -> dict[str, int]:
-    counts = {"assessed": 0, "not_assessable": 0, "unmapped": 0, "degraded": 0, "error": 0}
+    counts = {"assessed": 0, "not_assessable": 0, "unmapped": 0, "degraded": 0}
     for item in items:
-        counts[item.status] = counts.get(item.status, 0) + 1
+        counts[item.outcome.status] = counts.get(item.outcome.status, 0) + 1
     return counts
 
 

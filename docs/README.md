@@ -9,13 +9,14 @@
 
 ## 架构决策
 
-`adr/` — 5 份 ADR，每条记录一个不可回退的判断：
+`adr/` — 6 份 ADR，每条记录一个不可回退的判断：
 
 - [0001](adr/0001-community-heat-as-snapshot.md) — 社区热度按快照算，不计算 star 增速
 - [0002](adr/0002-issue-closure-rate-via-search.md) — 用搜索接口统计 issue 关闭率，不用 `open_issues_count`
 - [0003](adr/0003-repo-identity-by-id.md) — 仓库以数字 `database_id` 为稳定标识，不用 `full_name`
 - [0004](adr/0004-graphql-batch-enrichment-with-rest-301-fallback.md) — GraphQL 批量取数，REST 兜底 301 重定向
 - [0005](adr/0005-deps-dev-plus-versioned-registry-mapping.md) — 版本化注册表映射，不以 deps.dev scorecard 为主判据
+- [0006](adr/0006-assessment-outcome-as-single-result.md) — 评估结果收敛为单一 `AssessmentOutcome`，风险标签移出 `HealthVerdict`
 
 ## 规格与研究
 

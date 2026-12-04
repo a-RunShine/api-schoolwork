@@ -130,15 +130,16 @@ def _fetch_markdown(client: httpx.Client, api_url: str, scan_id: str) -> str:
     return response.text
 
 
+def _outcome(item: dict[str, Any]) -> dict[str, Any]:
+    return item.get("outcome") or {}
+
+
 def _risk_flags(item: dict[str, Any]) -> list[str]:
-    codes = [str(flag.get("code")) for flag in item.get("risk_flags") or [] if flag.get("code")]
-    verdict = item.get("verdict") or {}
-    codes.extend(
+    return [
         str(flag.get("code"))
-        for flag in verdict.get("risk_flags") or []
+        for flag in _outcome(item).get("risk_flags") or []
         if flag.get("code")
-    )
-    return list(dict.fromkeys(codes))
+    ]
 
 
 def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[dict[str, Any]]:
@@ -157,7 +158,7 @@ def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[
                 "codes": hits,
                 "labels": [
                     str(flag.get("label") or flag.get("code"))
-                    for flag in (item.get("risk_flags") or [])
+                    for flag in _outcome(item).get("risk_flags") or []
                     if flag.get("code") in hits
                 ],
             }
@@ -166,16 +167,15 @@ def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[
 
 
 def _score_cell(item: dict[str, Any]) -> str:
-    status = item.get("status")
-    verdict = item.get("verdict") or {}
+    outcome = _outcome(item)
+    status = outcome.get("status")
+    verdict = outcome.get("verdict") or {}
     if status == "unmapped":
         return "未映射"
     if status == "degraded":
         return "— 数据不可用"
-    if not verdict:
-        return "—"
-    if not verdict.get("assessable"):
-        if verdict.get("reason") == "unsupported_host":
+    if status == "not_assessable":
+        if outcome.get("reason") == "unsupported_host":
             return "— 暂不支持"
         return "— 不可评估"
     return str(verdict.get("score"))
@@ -211,7 +211,8 @@ def render_text(result: dict[str, Any], matches: Sequence[dict[str, Any]]) -> st
     for item in result.get("items") or []:
         package = item.get("package") or {}
         mapping = item.get("mapping") or {}
-        verdict = item.get("verdict") or {}
+        outcome = _outcome(item)
+        verdict = outcome.get("verdict") or {}
         label = str(package.get("name") or "?")
         if package.get("version"):
             label += "@" + str(package["version"])
@@ -223,7 +224,7 @@ def render_text(result: dict[str, Any], matches: Sequence[dict[str, Any]]) -> st
                 str(verdict.get("grade") or "-"),
                 ", ".join(
                     str(flag.get("label") or flag.get("code"))
-                    for flag in item.get("risk_flags") or []
+                    for flag in outcome.get("risk_flags") or []
                 )
                 or "-",
             )

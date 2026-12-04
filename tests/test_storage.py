@@ -7,6 +7,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from deppulse.models import (
+    AssessmentOutcome,
+    HealthProfile,
+    HealthVerdict,
     ManifestItemResult,
     ManifestScanResult,
     PackageMapping,
@@ -91,7 +94,18 @@ def _scan(scan_id: str = "scan-1", **overrides: object) -> ManifestScanResult:
         "items": [
             ManifestItemResult(
                 package=PackageRef(ecosystem="npm", name="request", version="2.88.2"),
-                status="assessed",
+                outcome=AssessmentOutcome(
+                    status="assessed",
+                    verdict=HealthVerdict(
+                        score=82,
+                        grade="良好",
+                        grade_note="活跃维护，可以放心依赖。",
+                        profile=HealthProfile(
+                            activity=80, maintenance=70, community=60, freshness=50
+                        ),
+                        assessed_at=NOW,
+                    ),
+                ),
             )
         ],
         "quota": QuotaStatus(token_configured=False),

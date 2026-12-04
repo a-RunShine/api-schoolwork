@@ -83,7 +83,7 @@ def test_health_reports_token_configured_without_exposing_value(db_path) -> None
     assert "supersecret" not in response.text
 
 
-def test_repo_detail_returns_snapshot_verdict_and_quota(db_path) -> None:
+def test_repo_detail_returns_snapshot_outcome_and_quota(db_path) -> None:
     client = TestClient(create_app(db_path=db_path, now_fn=lambda: NOW))
     DepPulseStore(db_path).upsert_repository(_snapshot())
 
@@ -93,10 +93,12 @@ def test_repo_detail_returns_snapshot_verdict_and_quota(db_path) -> None:
     payload = response.json()
     assert payload["repository"]["database_id"] == 301
     assert payload["repository"]["full_name"] == "old-owner/old-name"
-    verdict = payload["verdict"]
-    assert verdict["assessable"] is True
-    assert isinstance(verdict["score"], int)
-    assert verdict["profile"]["activity"] is not None
+    outcome = payload["outcome"]
+    assert outcome["status"] == "assessed"
+    assert isinstance(outcome["verdict"]["score"], int)
+    assert outcome["verdict"]["profile"]["activity"] is not None
+    assert "risk_flags" not in outcome["verdict"]
+    assert "verdict" not in payload
     assert payload["cache_stale"] is False
     assert payload["quota"]["token_configured"] is False
     assert payload["quota"]["mode"] == "unauthenticated"
@@ -109,11 +111,12 @@ def test_repo_detail_marks_archived_repo_not_assessable(db_path) -> None:
     response = client.get("/api/repos/301")
 
     assert response.status_code == 200
-    verdict = response.json()["verdict"]
-    assert verdict["assessable"] is False
-    assert verdict["reason"] == "archived"
-    assert verdict["score"] is None
-    assert [flag["code"] for flag in verdict["risk_flags"]] == ["archived"]
+    outcome = response.json()["outcome"]
+    assert outcome["status"] == "not_assessable"
+    assert outcome["reason"] == "archived"
+    assert outcome["verdict"] is None
+    assert outcome["message"]
+    assert [flag["code"] for flag in outcome["risk_flags"]] == ["archived"]
 
 
 def test_repo_detail_reports_stale_cache_from_old_snapshot(db_path) -> None:

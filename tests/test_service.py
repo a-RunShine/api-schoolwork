@@ -339,10 +339,10 @@ def test_public_apis_closure_rate_never_counts_pull_requests(tmp_path) -> None:
     assert item.repository is not None
     assert item.repository.open_issues == 100
     assert item.repository.closed_issues == 900
-    assert item.verdict is not None
-    assert item.verdict.profile is not None
-    assert item.verdict.profile.maintenance == 90
-    assert item.status == "assessed"
+    assert item.outcome.status == "assessed"
+    assert item.outcome.verdict is not None
+    assert item.outcome.verdict.profile is not None
+    assert item.outcome.verdict.profile.maintenance == 90
 
 
 def test_issues_disabled_repo_renormalizes_remaining_dimensions(tmp_path) -> None:
@@ -363,11 +363,11 @@ def test_issues_disabled_repo_renormalizes_remaining_dimensions(tmp_path) -> Non
     assert item.repository is not None
     assert item.repository.has_issues_enabled is False
     assert item.repository.open_issues is None
-    assert item.verdict is not None and item.verdict.assessable is True
-    assert item.verdict.profile is not None
-    assert item.verdict.profile.maintenance is None
-    assert item.verdict.score is not None
-    assert item.status == "assessed"
+    assert item.outcome.status == "assessed"
+    assert item.outcome.verdict is not None
+    assert item.outcome.verdict.profile is not None
+    assert item.outcome.verdict.profile.maintenance is None
+    assert item.outcome.verdict.score is not None
 
 
 def test_archived_repo_is_not_assessable_rather_than_zero(tmp_path) -> None:
@@ -381,12 +381,10 @@ def test_archived_repo_is_not_assessable_rather_than_zero(tmp_path) -> None:
     scan = run(service.analyze_manifest(manifest))
 
     item = scan.items[0]
-    assert item.status == "not_assessable"
-    assert item.verdict is not None
-    assert item.verdict.assessable is False
-    assert item.verdict.reason == "archived"
-    assert item.verdict.score is None
-    assert [flag.code for flag in item.risk_flags] == ["archived"]
+    assert item.outcome.status == "not_assessable"
+    assert item.outcome.reason == "archived"
+    assert item.outcome.verdict is None
+    assert [flag.code for flag in item.outcome.risk_flags] == ["archived"]
     assert scan.not_assessable_count == 1
     assert scan.assessed_count == 0
     assert scan.flagged_count == 1
@@ -415,10 +413,10 @@ def test_package_without_github_repo_is_unmapped_not_failed(tmp_path) -> None:
     scan = run(service.analyze_manifest(manifest))
 
     item = scan.items[0]
-    assert item.status == "unmapped"
-    assert item.verdict is None
+    assert item.outcome.status == "unmapped"
+    assert item.outcome.verdict is None
     assert item.repository is None
-    assert item.risk_flags == []
+    assert item.outcome.risk_flags == []
     assert scan.unmapped_count == 1
     assert scan.degraded is False
     assert handler.graphql_bodies == []
@@ -469,7 +467,7 @@ def test_301_transfer_preserves_previous_names_and_updates_mapping(tmp_path) -> 
     }
     assert item.mapping is not None and item.mapping.database_id == 10270250
     assert item.repository.open_issues is not None
-    assert "ownership_transfer" in {flag.code for flag in item.risk_flags}
+    assert "ownership_transfer" in {flag.code for flag in item.outcome.risk_flags}
     stored = store.get_mapping("npm", "react", "18.0.0")
     assert stored is not None and stored.database_id == 10270250
 
@@ -487,9 +485,11 @@ def test_missing_token_degrades_items_with_explicit_reason(tmp_path) -> None:
     scan = run(service.analyze_manifest(manifest))
 
     item = scan.items[0]
-    assert item.status == "degraded"
-    assert item.verdict is None
-    assert item.error == MISSING_TOKEN_REASON
+    assert item.outcome.status == "degraded"
+    assert item.outcome.verdict is None
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "upstream_unavailable"
+    assert item.outcome.degradation.message == MISSING_TOKEN_REASON
     assert scan.degraded is True
     assert scan.quota is not None
     assert scan.quota.token_configured is False
@@ -511,13 +511,36 @@ def test_rate_limited_scan_falls_back_to_stale_cache_and_marks_degraded(tmp_path
     scan = run(service.analyze_manifest(manifest))
 
     item = scan.items[0]
-    assert item.status == "assessed"
+    assert item.outcome.status == "assessed"
     assert item.repository is not None
-    assert item.verdict is not None and item.verdict.score is not None
+    assert item.outcome.verdict is not None and item.outcome.verdict.score is not None
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "stale_cache"
     assert scan.degraded is True
     assert scan.quota is not None
     assert scan.quota.rate_limited is True
     assert scan.quota.mode == "rate_limited"
+
+
+def test_stale_cache_degradation_has_a_reason_even_when_quota_is_healthy(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(deps={"request": "request/request"})
+    service, store = _service(handler, tmp_path)
+    store.upsert_repository(
+        _snapshot(10101, "request/request", fetched_at=FIXED_NOW - timedelta(days=30))
+    )
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "stale_cache"
+    assert item.outcome.degradation.message
+    assert scan.degraded is True
+    assert scan.quota is not None
+    assert scan.quota.degraded is False
+    assert scan.quota.degraded_reason is None
 
 
 def test_fresh_cached_mapping_and_repository_avoid_upstream_calls(tmp_path) -> None:
@@ -533,8 +556,8 @@ def test_fresh_cached_mapping_and_repository_avoid_upstream_calls(tmp_path) -> N
 
     scan = run(service.analyze_manifest(manifest))
 
-    assert scan.items[0].status == "assessed"
-    assert scan.items[0].verdict is not None
+    assert scan.items[0].outcome.status == "assessed"
+    assert scan.items[0].outcome.verdict is not None
     assert handler.requests == []
 
 
@@ -549,7 +572,7 @@ def test_use_cache_false_remaps_even_when_cache_is_fresh(tmp_path) -> None:
 
     scan = run(service.analyze_manifest(manifest, use_cache=False))
 
-    assert scan.items[0].status == "assessed"
+    assert scan.items[0].outcome.status == "assessed"
     assert any("api.deps.dev" in url for url in handler.requests)
 
 
@@ -574,7 +597,7 @@ def test_compare_returns_aligned_items_for_each_package(tmp_path) -> None:
     assert result.ecosystem == "npm"
     assert result.assessed_at == FIXED_NOW
     assert [item.package.name for item in result.items] == ["request", "undici", "got"]
-    assert all(item.status == "assessed" for item in result.items)
+    assert all(item.outcome.status == "assessed" for item in result.items)
     assert result.quota is not None and result.quota.token_configured is True
 
 
@@ -626,7 +649,8 @@ def test_inspect_repo_serves_cached_snapshot_without_network(tmp_path) -> None:
     assert detail is not None
     assert detail.repository.database_id == 10101
     assert detail.cache_stale is False
-    assert detail.verdict.assessable is True
+    assert detail.outcome.status == "assessed"
+    assert detail.outcome.verdict is not None
     assert handler.requests == []
 
 
@@ -745,12 +769,10 @@ def test_non_github_host_is_not_assessable_with_unsupported_host_reason(tmp_path
     scan = run(service.analyze_manifest(manifest))
 
     item = scan.items[0]
-    assert item.status == "not_assessable"
-    assert item.verdict is not None
-    assert item.verdict.assessable is False
-    assert item.verdict.reason == "unsupported_host"
-    assert item.verdict.score is None
-    assert item.error == "仓库托管于 gitlab.com，当前仅支持 GitHub 仓库健康度取数"
+    assert item.outcome.status == "not_assessable"
+    assert item.outcome.reason == "unsupported_host"
+    assert item.outcome.verdict is None
+    assert item.outcome.message == "仓库托管于 gitlab.com，当前仅支持 GitHub 仓库健康度取数"
     assert item.repository is None
     assert scan.unmapped_count == 0
     assert scan.not_assessable_count == 1
@@ -765,9 +787,9 @@ def test_package_without_repository_remains_unmapped(tmp_path) -> None:
     scan = run(service.analyze_manifest(manifest))
 
     item = scan.items[0]
-    assert item.status == "unmapped"
-    assert item.verdict is None
-    assert item.error is None
+    assert item.outcome.status == "unmapped"
+    assert item.outcome.verdict is None
+    assert item.outcome.message is not None
 
 
 # ---------------------------------------------------------------------------

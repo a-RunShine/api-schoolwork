@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Ecosystem = Literal["npm", "pypi", "go"]
 HealthGrade = Literal["良好", "平稳", "偏弱", "停滞"]
 NotAssessableReason = Literal["archived", "no_data", "unsupported_host"]
+AssessmentStatus = Literal["assessed", "not_assessable", "unmapped", "degraded"]
+DegradationCode = Literal["stale_cache", "upstream_unavailable", "repo_not_found"]
 RiskFlagCode = Literal[
     "archived",
     "deprecated",
@@ -17,7 +19,6 @@ RiskFlagCode = Literal[
     "stale_180d",
 ]
 RiskSeverity = Literal["high", "medium", "low"]
-ManifestItemStatus = Literal["assessed", "not_assessable", "unmapped", "degraded", "error"]
 QuotaMode = Literal["authenticated", "unauthenticated", "degraded", "rate_limited"]
 
 
@@ -177,16 +178,80 @@ class RiskFlag(BaseModel):
 
 
 class HealthVerdict(BaseModel):
-    """Deterministic assessment outcome separating Not Assessable (null) from 0 score."""
+    """Deterministic score result, present only when a repository is assessable."""
 
-    assessable: bool
-    reason: NotAssessableReason | None = None
     score: int | None = Field(default=None, ge=0, le=100)
     grade: HealthGrade | None = None
     grade_note: str | None = None
     profile: HealthProfile | None = None
-    risk_flags: list[RiskFlag] = Field(default_factory=list)
     assessed_at: datetime | None = None
+
+
+class ScoringResult(BaseModel):
+    """Internal scoring output: either a verdict or the reason it is unavailable."""
+
+    verdict: HealthVerdict | None = None
+    reason: NotAssessableReason | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "ScoringResult":
+        if (self.verdict is None) == (self.reason is None):
+            raise ValueError("ScoringResult must carry exactly one of verdict or reason")
+        return self
+
+
+class Degradation(BaseModel):
+    """Why an outcome could not be produced from fresh upstream data."""
+
+    code: DegradationCode
+    message: str = Field(min_length=1)
+
+
+class AssessmentOutcome(BaseModel):
+    """Single assessment conclusion shared by API items, repo detail, CLI, and console."""
+
+    status: AssessmentStatus
+    reason: NotAssessableReason | None = None
+    verdict: HealthVerdict | None = None
+    risk_flags: list[RiskFlag] = Field(default_factory=list)
+    degradation: Degradation | None = None
+    message: str | None = None
+
+    @model_validator(mode="after")
+    def _status_shape(self) -> "AssessmentOutcome":
+        if self.status == "assessed":
+            if self.verdict is None:
+                raise ValueError("assessed outcomes require a verdict")
+            if self.reason is not None:
+                raise ValueError("assessed outcomes must not carry a not_assessable reason")
+        elif self.status == "not_assessable":
+            if self.verdict is not None or self.reason is None:
+                raise ValueError("not_assessable outcomes require a reason and no verdict")
+            if not self.message:
+                raise ValueError("not_assessable outcomes require a message")
+            if self.degradation is not None:
+                raise ValueError("not_assessable outcomes must not carry a degradation")
+        elif self.status == "unmapped":
+            if self.verdict is not None or self.reason is not None:
+                raise ValueError("unmapped outcomes carry neither verdict nor reason")
+            if not self.message:
+                raise ValueError("unmapped outcomes require a message")
+            if self.degradation is not None:
+                raise ValueError("unmapped outcomes must not carry a degradation")
+        elif self.status == "degraded":
+            if self.verdict is not None or self.reason is not None:
+                raise ValueError("degraded outcomes carry neither verdict nor reason")
+            if self.degradation is None:
+                raise ValueError("degraded outcomes require a degradation")
+            if self.message is not None:
+                raise ValueError("degraded outcomes put their explanation in degradation.message")
+        if (
+            self.degradation is not None
+            and self.status == "assessed"
+            and self.degradation.code != "stale_cache"
+        ):
+            raise ValueError("assessed outcomes may only carry stale_cache degradation")
+        return self
 
 
 class RateLimitBucket(BaseModel):
@@ -224,15 +289,12 @@ class ManifestItemResult(BaseModel):
     """Assessment output for a single dependency entry inside a manifest scan."""
 
     package: PackageRef
-    status: ManifestItemStatus
     mapping: PackageMapping | None = None
     repository: RepoSnapshot | None = None
-    verdict: HealthVerdict | None = None
-    risk_flags: list[RiskFlag] = Field(default_factory=list)
+    outcome: AssessmentOutcome
     alternatives: list[AlternativeCandidate] = Field(default_factory=list)
     alternatives_note: str | None = None
     monorepo_shared_with: list[str] = Field(default_factory=list)
-    error: str | None = None
 
 
 class ManifestScanSummary(BaseModel):
@@ -282,6 +344,6 @@ class RepoDetailResponse(BaseModel):
     """Structured response for GET /api/repos/{database_id}."""
 
     repository: RepoSnapshot
-    verdict: HealthVerdict
+    outcome: AssessmentOutcome
     cache_stale: bool = False
     quota: QuotaStatus

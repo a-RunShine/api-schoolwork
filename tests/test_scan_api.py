@@ -213,10 +213,15 @@ def test_analyze_json_body_returns_full_scan(tmp_path) -> None:
     assert payload["ecosystem"] == "npm"
     assert payload["total_packages"] == 1
     assert payload["assessed_count"] == 1
-    assert payload["items"][0]["package"]["name"] == "request"
-    assert payload["items"][0]["status"] == "assessed"
-    assert payload["items"][0]["verdict"]["score"] is not None
-    assert [alt["name"] for alt in payload["items"][0]["alternatives"]] == ["undici", "got"]
+    item = payload["items"][0]
+    assert item["package"]["name"] == "request"
+    assert item["outcome"]["status"] == "assessed"
+    assert item["outcome"]["verdict"]["score"] is not None
+    assert "risk_flags" not in item["outcome"]["verdict"]
+    assert "error" not in item
+    assert "status" not in item
+    assert "verdict" not in item
+    assert [alt["name"] for alt in item["alternatives"]] == ["undici", "got"]
     assert payload["quota"]["token_configured"] is True
 
 
@@ -267,8 +272,10 @@ def test_analyze_unmapped_package_reports_unmapped_status(tmp_path) -> None:
     assert response.status_code == 200
     payload = response.json()
     item = payload["items"][0]
-    assert item["status"] == "unmapped"
-    assert item["verdict"] is None
+    assert item["outcome"]["status"] == "unmapped"
+    assert item["outcome"]["verdict"] is None
+    assert item["outcome"]["message"]
+    assert "error" not in item
     assert payload["unmapped_count"] == 1
 
 
@@ -280,8 +287,11 @@ def test_analyze_without_token_degrades_items(tmp_path) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["degraded"] is True
-    assert payload["items"][0]["status"] == "degraded"
-    assert payload["items"][0]["error"]
+    item = payload["items"][0]
+    assert item["outcome"]["status"] == "degraded"
+    assert item["outcome"]["degradation"]["code"] == "upstream_unavailable"
+    assert item["outcome"]["degradation"]["message"]
+    assert "error" not in item
     assert payload["quota"]["mode"] == "degraded"
 
 
@@ -341,7 +351,7 @@ def test_export_json_is_attachment_with_full_result(tmp_path) -> None:
     assert scan_id in response.headers["content-disposition"]
     body = response.json()
     assert body["scan_id"] == scan_id
-    assert body["items"][0]["verdict"]["assessable"] is True
+    assert body["items"][0]["outcome"]["status"] == "assessed"
 
 
 def test_export_markdown_is_attachment_report(tmp_path) -> None:
@@ -402,7 +412,7 @@ def test_compare_accepts_comma_separated_packages(tmp_path) -> None:
         "undici",
         "got",
     ]
-    assert all(item["status"] == "assessed" for item in payload["items"])
+    assert all(item["outcome"]["status"] == "assessed" for item in payload["items"])
 
 
 def test_compare_accepts_repeated_query_params(tmp_path) -> None:
