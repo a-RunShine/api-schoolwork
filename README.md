@@ -12,7 +12,7 @@
 
 - **包清单解析（`src/deppulse/manifests.py`）**：支持 `package.json`、`requirements.txt`、`pyproject.toml`（PEP 621 / Poetry）与 `go.mod`，零网络纯解析并去重。
 - **包→仓库映射与去重（`src/deppulse/clients/mapping.py`）**：串联 `deps.dev` v3 `GetVersion` 与版本级 npm（`/{pkg}/{version}`，禁用会剥离 `repository` 的 `install-v1` 头）/ PyPI（PEP 753 `project_urls`）回退，按规范化仓库与 `database_id` 去重。
-- **GitHub GraphQL v4 批量取数与 301 回退（`src/deppulse/clients/github.py`）**：按每批 12 个仓库用别名一次取回剔除 PR 的 `issues` 计数、近 4 周提交计数、`Bus Factor` 人类作者集中度，遇改名/转移自动回退 REST 探测 `301` 并记录 `previous_names`；无凭证或配额耗尽时安全降级。
+- **GitHub GraphQL v4 批量取数与 301 回退（`src/deppulse/clients/github.py`）**：按每批 12 个仓库用别名一次取回剔除 PR 的 `issues` 计数、近 4 周提交计数、`Bus Factor` 人类作者集中度，遇改名/转移自动回退 REST 探测 `301` 并记录 `previous_names`；无凭证时状态为 `unauthenticated`，配额耗尽时为 `rate_limited`，均由纯 `quota` module 的命名构造器统一产出（详见 ADR-0008）。
 - **确定性评分与单一评估结果（`src/deppulse/scoring.py`、`src/deppulse/assessment.py`）**：完整保留 RepoPulse 4 维 0–100 模型与 `null` vs `0` 语义；纯 `assessment` module 统一产出 `AssessmentOutcome`，独立叠加 `archived`、`deprecated`、`yanked`、`bus_factor_1`、`ownership_transfer`、`stale_180d` 六类预警标签，并将非 GitHub 托管库区分为 `not_assessable / unsupported_host` 而非 `unmapped`。
 - **服务端持久化与入口（`src/deppulse/storage.py`、`src/deppulse/app.py`、`src/deppulse/cli.py`）**：`FastAPI + SQLite (WAL)` 缓存与历史审计导出（JSON/Markdown），单页 Web 控制台位于 `GET /`，并提供 `deppulse` CLI 与 `.github/workflows/deppulse-check.example.yml`。
 - **刷新策略（`src/deppulse/service.py`、`src/deppulse/app.py`）**：`use_cache` 是评估流水线的单一输入，同时作用于包映射与仓库快照两层。`use_cache=false` 表示先绕过缓存向上游取数；仓库取数失败时回退缓存快照，item 仍为 `assessed` 并标 `stale_cache` 降级，映射取不到则保持 `unmapped`。横向对比接口同样接受可选的 `use_cache` 查询参数（默认 `true`），默认 TTL 行为与仓库详情的 `refresh` 不变。详见 ADR-0007。
@@ -21,7 +21,7 @@
 
 ```bash
 uv sync
-export GITHUB_TOKEN=$(gh auth token)   # 可选；未设置时以受限降级模式启动，令牌不进前端
+export GITHUB_TOKEN=$(gh auth token)   # 可选；未设置时以 unauthenticated 模式运行，取不到数据才降级，令牌不进前端
 uv run uvicorn deppulse.app:app --reload
 ```
 

@@ -9,7 +9,7 @@
 
 ## 架构决策
 
-`adr/` — 7 份 ADR，每条记录一个不可回退的判断：
+`adr/` — 8 份 ADR，每条记录一个不可回退的判断：
 
 - [0001](adr/0001-community-heat-as-snapshot.md) — 社区热度按快照算，不计算 star 增速
 - [0002](adr/0002-issue-closure-rate-via-search.md) — 用搜索接口统计 issue 关闭率，不用 `open_issues_count`
@@ -18,6 +18,7 @@
 - [0005](adr/0005-deps-dev-plus-versioned-registry-mapping.md) — 版本化注册表映射，不以 deps.dev scorecard 为主判据
 - [0006](adr/0006-assessment-outcome-as-single-result.md) — 评估结果收敛为单一 `AssessmentOutcome`，风险标签移出 `HealthVerdict`
 - [0007](adr/0007-refresh-policy-as-single-pipeline-input.md) — 刷新策略作为流水线单一输入，先取新数据、失败回退缓存快照
+- [0008](adr/0008-quota-status-single-source.md) — 配额状态单一来源，凭证身份与数据降级分开表达
 
 ## 规格与研究
 

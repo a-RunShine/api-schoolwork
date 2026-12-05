@@ -845,8 +845,9 @@ footer {
 
   function renderQuota(quota) {
     if (!quota) { return; }
-    var degraded = Boolean(quota.degraded || quota.rate_limited);
-    $("quota-dot").className = "dot " + (degraded ? "warn" : (quota.token_configured ? "ok" : ""));
+    // quota.degraded already covers rate limiting; mode carries the rest.
+    var degraded = Boolean(quota.degraded);
+    $("quota-dot").className = "dot " + (degraded ? "warn" : (quota.mode === "authenticated" ? "ok" : ""));
     if (degraded && !quota.degraded_reason) {
       $("quota-dot").title = "上游配额受限，结果可能来自缓存";
     }
@@ -857,7 +858,7 @@ footer {
     // 模式标签始终显示：底栏常驻，不能因为缺配额数字就整条消失。
     var parts = [modeLabel];
     if (quota.degraded_reason) { parts.push(quota.degraded_reason); }
-    else if (quota.rate_limited) { parts.push("上游配额耗尽，结果可能来自缓存"); }
+    else if (quota.mode === "rate_limited") { parts.push("上游配额耗尽，结果可能来自缓存"); }
     else if (quota.limit !== null && quota.limit !== undefined) {
       parts.push("剩余 " + num(quota.remaining) + " / " + num(quota.limit));
       if (quota.reset_at) { parts.push(fmtShort(quota.reset_at) + " 重置"); }

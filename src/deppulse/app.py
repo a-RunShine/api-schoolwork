@@ -26,6 +26,7 @@ from deppulse.models import (
     QuotaStatus,
     RepoDetailResponse,
 )
+from deppulse.quota import authenticated, unauthenticated
 from deppulse.service import DepPulseService
 from deppulse.storage import DepPulseStore
 from deppulse.utils import default_now
@@ -55,10 +56,7 @@ def _resolve_token(token: str | None) -> str | None:
 
 def _quota_status(token: str | None) -> QuotaStatus:
     """Build secret-free quota metadata for API responses."""
-    return QuotaStatus(
-        token_configured=bool(token),
-        mode="authenticated" if token else "unauthenticated",
-    )
+    return authenticated() if token else unauthenticated()
 
 
 def _build_service(

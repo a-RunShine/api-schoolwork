@@ -10,6 +10,13 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from deppulse.models import QuotaStatus, RateLimitBucket, RepoSnapshot
+from deppulse.quota import (
+    authenticated,
+    invalid_credential,
+    rate_limited,
+    unauthenticated,
+    unavailable,
+)
 from deppulse.scoring import compute_bus_factor
 from deppulse.utils import default_now, ensure_utc, merge_previous_names
 
@@ -18,7 +25,6 @@ GITHUB_REST_BASE = "https://api.github.com"
 
 BATCH_SIZE = 12
 REDIRECT_STATUSES = frozenset({301, 302, 307, 308})
-MISSING_TOKEN_REASON = "GITHUB_TOKEN 未配置，无法执行 GraphQL 批量取数"
 INVALID_TOKEN_REASON = "GITHUB_TOKEN 无效或已过期，GraphQL 批量取数不可用"
 RATE_LIMITED_REASON = "GitHub GraphQL 配额已耗尽，返回降级结果"
 
@@ -308,13 +314,20 @@ def _database_id_from_location(location: str) -> int | None:
 
 
 def _quota_from_response(response: httpx.Response) -> QuotaStatus:
-    return QuotaStatus(
-        token_configured=True,
-        mode="authenticated",
+    return authenticated(
         limit=_int_header(response.headers, "x-ratelimit-limit"),
         remaining=_int_header(response.headers, "x-ratelimit-remaining"),
         reset_at=_reset_at_from_headers(response.headers),
     )
+
+
+def _telemetry(status: QuotaStatus) -> dict[str, Any]:
+    """Carry the measured quota numbers into a re-shaped status."""
+    return {
+        "limit": status.limit,
+        "remaining": status.remaining,
+        "reset_at": status.reset_at,
+    }
 
 
 def _is_rate_limit_error(errors: Any) -> bool:
@@ -356,23 +369,14 @@ class GitHubEnrichmentClient:
         """Fetch snapshots for deduplicated slugs in GraphQL batches of 10-15."""
         fetched_at = self._now_fn()
         if not self._token:
-            return (
-                {},
-                QuotaStatus(
-                    token_configured=False,
-                    mode="degraded",
-                    degraded=True,
-                    degraded_reason=MISSING_TOKEN_REASON,
-                ),
-                {},
-            )
+            return {}, unauthenticated(), {}
 
         existing = self._normalized_existing(existing_by_slug)
         unique = self._dedupe_slugs(slugs)
 
         snapshots: dict[str, RepoSnapshot] = {}
         redirects: dict[str, str] = {}
-        quota = QuotaStatus(token_configured=True, mode="authenticated")
+        quota = authenticated()
 
         for start in range(0, len(unique), BATCH_SIZE):
             chunk = unique[start : start + BATCH_SIZE]
@@ -392,41 +396,17 @@ class GitHubEnrichmentClient:
         """Resolve a canonical snapshot from a numeric database_id via REST + GraphQL."""
         fetched_at = self._now_fn()
         if not self._token:
-            return None, QuotaStatus(
-                token_configured=False,
-                mode="degraded",
-                degraded=True,
-                degraded_reason=MISSING_TOKEN_REASON,
-            )
+            return None, unauthenticated()
         response = await self._request(
             "GET", GITHUB_REST_BASE + "/repositories/" + str(database_id)
         )
         if response is None:
-            return None, QuotaStatus(
-                token_configured=True,
-                mode="degraded",
-                degraded=True,
-                degraded_reason="仓库按 database_id 查询失败",
-            )
+            return None, unavailable("仓库按 database_id 查询失败")
         quota = _quota_from_response(response)
         if response.status_code == 401:
-            return None, quota.model_copy(
-                update={
-                    "mode": "degraded",
-                    "degraded": True,
-                    "degraded_reason": INVALID_TOKEN_REASON,
-                }
-            )
+            return None, invalid_credential(INVALID_TOKEN_REASON, **_telemetry(quota))
         if response.status_code in {403, 429}:
-            quota = quota.model_copy(
-                update={
-                    "mode": "rate_limited",
-                    "degraded": True,
-                    "rate_limited": True,
-                    "degraded_reason": RATE_LIMITED_REASON,
-                }
-            )
-            return None, quota
+            return None, rate_limited(RATE_LIMITED_REASON, **_telemetry(quota))
         if response.status_code != 200:
             return None, quota
 
@@ -464,57 +444,28 @@ class GitHubEnrichmentClient:
             },
         )
         if response is None:
-            return {}, {}, QuotaStatus(
-                token_configured=True,
-                mode="degraded",
-                degraded=True,
-                degraded_reason="GitHub GraphQL 请求失败",
-            )
+            return {}, {}, unavailable("GitHub GraphQL 请求失败")
 
         quota = _quota_from_response(response)
         if response.status_code == 401:
-            quota = quota.model_copy(
-                update={
-                    "mode": "degraded",
-                    "degraded": True,
-                    "degraded_reason": INVALID_TOKEN_REASON,
-                }
-            )
-            return {}, {}, quota
+            return {}, {}, invalid_credential(INVALID_TOKEN_REASON, **_telemetry(quota))
         if response.status_code in {403, 429}:
-            quota = quota.model_copy(
-                update={
-                    "mode": "rate_limited",
-                    "degraded": True,
-                    "rate_limited": True,
-                    "degraded_reason": RATE_LIMITED_REASON,
-                    "reset_at": quota.reset_at or _reset_at_from_payload(self._json(response)),
-                }
+            telemetry = _telemetry(quota)
+            telemetry["reset_at"] = quota.reset_at or _reset_at_from_payload(
+                self._json(response)
             )
-            return {}, {}, quota
+            return {}, {}, rate_limited(RATE_LIMITED_REASON, **telemetry)
 
         payload = self._json(response)
         if not isinstance(payload, dict):
-            return {}, {}, quota.model_copy(
-                update={
-                    "mode": "degraded",
-                    "degraded": True,
-                    "degraded_reason": "GitHub GraphQL 返回无法解析的响应",
-                }
+            return {}, {}, unavailable(
+                "GitHub GraphQL 返回无法解析的响应", **_telemetry(quota)
             )
 
         if _is_rate_limit_error(payload.get("errors")):
-            reset_at = quota.reset_at or _reset_at_from_payload(payload)
-            quota = quota.model_copy(
-                update={
-                    "mode": "rate_limited",
-                    "degraded": True,
-                    "rate_limited": True,
-                    "degraded_reason": RATE_LIMITED_REASON,
-                    "reset_at": reset_at,
-                }
-            )
-            return {}, {}, quota
+            telemetry = _telemetry(quota)
+            telemetry["reset_at"] = quota.reset_at or _reset_at_from_payload(payload)
+            return {}, {}, rate_limited(RATE_LIMITED_REASON, **telemetry)
 
         data = payload.get("data")
         if not isinstance(data, dict):
@@ -540,14 +491,14 @@ class GitHubEnrichmentClient:
             if redirect_target is not None:
                 redirects[slug] = redirect_target
 
-        quota.buckets = {
-            "graphql": RateLimitBucket(
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at,
-            )
-        }
-        return snapshots, redirects, quota
+        bucket = RateLimitBucket(
+            limit=quota.limit,
+            remaining=quota.remaining,
+            reset_at=quota.reset_at,
+        )
+        return snapshots, redirects, authenticated(
+            **(_telemetry(quota) | {"buckets": {"graphql": bucket}})
+        )
 
     async def _fetch_single_graphql(
         self,

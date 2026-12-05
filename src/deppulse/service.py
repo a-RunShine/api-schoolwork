@@ -29,10 +29,13 @@ from deppulse.models import (
     RepoDetailResponse,
     RepoSnapshot,
 )
+from deppulse.quota import authenticated as authenticated_quota
+from deppulse.quota import unauthenticated as unauthenticated_quota
 from deppulse.storage import DepPulseStore
 from deppulse.utils import default_now, ensure_utc
 
 BUS_FACTOR_UNSAMPLED = "未采样"
+MISSING_TOKEN_REASON = "GITHUB_TOKEN 未配置，无法执行 GraphQL 批量取数"
 
 MAX_COMPARE_PACKAGES = 4
 MIN_COMPARE_PACKAGES = 2
@@ -156,8 +159,9 @@ class DepPulseService:
             if fetched is None:
                 if cached is None:
                     return None
+                # Keep the quota the fetch actually reported (rejected credential,
+                # rate limit, upstream failure) instead of claiming a clean state.
                 snapshot = cached
-                quota = self._base_quota()
             else:
                 snapshot = self._store.upsert_repository(fetched)
 
@@ -483,10 +487,7 @@ class DepPulseService:
         configured = (
             self._github_token_configured() if authenticated is None else authenticated
         )
-        return QuotaStatus(
-            token_configured=configured,
-            mode="authenticated" if configured else "unauthenticated",
-        )
+        return authenticated_quota() if configured else unauthenticated_quota()
 
 
 def _preferred_slug(mappings: list[PackageMapping], *, fallback: str) -> str:
@@ -520,7 +521,9 @@ def _normalize_compare_names(names: list[str]) -> list[str]:
 
 
 def _stale_snapshot_degradation(quota: QuotaStatus) -> Degradation:
-    if quota.degraded_reason:
+    if quota.mode == "unauthenticated":
+        message = "上游取数失败，使用缓存快照：" + MISSING_TOKEN_REASON
+    elif quota.degraded_reason:
         message = "上游取数失败，使用缓存快照：" + quota.degraded_reason
     else:
         message = "上游取数失败，使用缓存快照。"
@@ -528,6 +531,10 @@ def _stale_snapshot_degradation(quota: QuotaStatus) -> Degradation:
 
 
 def _missing_snapshot_degradation(quota: QuotaStatus) -> Degradation:
+    # An unauthenticated quota carries no degraded_reason by design; the missing
+    # data is explained on the item, where the reason actually belongs.
+    if quota.mode == "unauthenticated":
+        return Degradation(code="upstream_unavailable", message=MISSING_TOKEN_REASON)
     if quota.degraded_reason:
         return Degradation(code="upstream_unavailable", message=quota.degraded_reason)
     return Degradation(code="repo_not_found", message=REPO_NOT_FOUND_MESSAGE)

@@ -11,10 +11,11 @@ from urllib.parse import unquote
 import httpx
 import pytest
 
-from deppulse.clients.github import MISSING_TOKEN_REASON, GitHubEnrichmentClient
+from deppulse.clients.github import GitHubEnrichmentClient
 from deppulse.clients.mapping import PackageMapperClient
-from deppulse.models import PackageMapping, QuotaStatus, RepoSnapshot
-from deppulse.service import DepPulseService
+from deppulse.models import PackageMapping, RepoSnapshot
+from deppulse.quota import authenticated as authenticated_quota
+from deppulse.service import MISSING_TOKEN_REASON, DepPulseService
 from deppulse.storage import DepPulseStore
 
 FIXED_NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -493,8 +494,79 @@ def test_missing_token_degrades_items_with_explicit_reason(tmp_path) -> None:
     assert scan.degraded is True
     assert scan.quota is not None
     assert scan.quota.token_configured is False
-    assert scan.quota.mode == "degraded"
+    assert scan.quota.mode == "unauthenticated"
+    assert scan.quota.degraded is False
+    assert scan.quota.degraded_reason is None
     assert handler.graphql_bodies == []
+
+
+def test_missing_token_with_fresh_cache_is_not_degraded(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream()
+    service, store = _service(handler, tmp_path, token=None)
+    store.upsert_mapping(
+        _mapping("request", "request/request", database_id=10101).model_copy(
+            update={"version": "2.88.2", "version_key": "2.88.2"}
+        )
+    )
+    store.upsert_repository(_snapshot(10101, "request/request"))
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.outcome.verdict is not None
+    assert item.outcome.degradation is None
+    assert scan.degraded is False
+    assert scan.quota is not None
+    assert scan.quota.mode == "unauthenticated"
+    assert scan.quota.degraded is False
+    assert handler.requests == []
+
+
+def test_missing_token_with_stale_cache_explains_token_on_item(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream()
+    service, store = _service(handler, tmp_path, token=None)
+    store.upsert_mapping(
+        _mapping("request", "request/request", database_id=10101).model_copy(
+            update={"version": "2.88.2", "version_key": "2.88.2"}
+        )
+    )
+    store.upsert_repository(
+        _snapshot(10101, "request/request", fetched_at=FIXED_NOW - timedelta(days=30))
+    )
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "stale_cache"
+    assert MISSING_TOKEN_REASON in item.outcome.degradation.message
+    assert scan.degraded is True
+    assert scan.quota is not None
+    assert scan.quota.mode == "unauthenticated"
+    assert scan.quota.degraded is False
+
+
+def test_invalid_token_scan_reports_degraded_with_reason(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(deps={"request": "request/request"}, graphql_status=401)
+    service, _store = _service(handler, tmp_path)
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.outcome.status == "degraded"
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "upstream_unavailable"
+    assert scan.degraded is True
+    assert scan.quota is not None
+    assert scan.quota.mode == "degraded"
+    assert scan.quota.degraded is True
+    assert scan.quota.rate_limited is False
+    assert scan.quota.degraded_reason
 
 
 def test_rate_limited_scan_falls_back_to_stale_cache_and_marks_degraded(tmp_path) -> None:
@@ -520,6 +592,10 @@ def test_rate_limited_scan_falls_back_to_stale_cache_and_marks_degraded(tmp_path
     assert scan.quota is not None
     assert scan.quota.rate_limited is True
     assert scan.quota.mode == "rate_limited"
+    markdown = service.render_scan_markdown(scan)
+    assert "`rate_limited`" in markdown
+    assert scan.quota.degraded_reason in markdown
+    assert "0 / -" in markdown
 
 
 def test_stale_cache_degradation_has_a_reason_even_when_quota_is_healthy(tmp_path) -> None:
@@ -969,7 +1045,7 @@ def test_service_reads_public_token_configured_property_not_private_token(
         token_configured = True
 
         async def fetch_repositories(self, *_args, **_kwargs):
-            return {}, QuotaStatus(token_configured=True, mode="authenticated"), {}
+            return {}, authenticated_quota(), {}
 
     service = DepPulseService(
         store,

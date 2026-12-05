@@ -90,6 +90,10 @@ _Avoid_: token、密钥、API Key
 文档与配置模板中代替真实凭证的字符串（如 `{{GITHUB_TOKEN}}`），确保交付物不含密钥。
 _Avoid_: 掩码、假 token
 
+**配额状态（Quota Status）**：
+上游 `凭证` 与 `配额` 状况的唯一记录，模式只取 `authenticated | unauthenticated | degraded | rate_limited` 之一，`degraded`、`rate_limited` 两个布尔值必须与模式一致。`unauthenticated` 只表示没带凭证，本身不是降级；`degraded` 与 `rate_limited` 才带降级原因。因缺凭证而取不到数据时，原因写在对应条目的降级信息里，不写进配额状态。
+_Avoid_: 限流状态、token 状态、降级标志
+
 ### 时间与维护语义
 
 **新鲜度（Freshness）**：

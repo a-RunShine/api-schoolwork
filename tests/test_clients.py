@@ -10,11 +10,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
-from deppulse.clients.github import (
-    BATCH_SIZE,
-    MISSING_TOKEN_REASON,
-    GitHubEnrichmentClient,
-)
+from deppulse.clients.github import BATCH_SIZE, GitHubEnrichmentClient
 from deppulse.clients.mapping import (
     PackageMapperClient,
     deduplicate_repo_slugs,
@@ -528,7 +524,7 @@ def test_deduplicate_repo_slugs_groups_case_insensitively() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_github_without_token_degrades_without_calling_graphql() -> None:
+def test_github_without_token_is_unauthenticated_without_calling_graphql() -> None:
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -546,10 +542,10 @@ def test_github_without_token_degrades_without_calling_graphql() -> None:
     assert snapshots == {}
     assert redirects == {}
     assert quota.token_configured is False
-    assert quota.mode == "degraded"
-    assert quota.degraded is True
-    assert quota.degraded_reason == MISSING_TOKEN_REASON
-    assert "GITHUB_TOKEN" in quota.degraded_reason
+    assert quota.mode == "unauthenticated"
+    assert quota.degraded is False
+    assert quota.rate_limited is False
+    assert quota.degraded_reason is None
 
 
 def test_github_graphql_batches_chunks_of_ten_to_fifteen() -> None:

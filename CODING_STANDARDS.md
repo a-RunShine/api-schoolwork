@@ -4,13 +4,14 @@ Enforced across `src/deppulse/` and `tests/` by `ruff check`, `pytest`, and code
 
 ## 1. Domain & Boundary Rules (No Workarounds)
 - **Use canonical terminology** from `GLOSSARY.md`: keep `Package` (ecosystem + name + version) separate from `Repository` (GitHub numeric `database_id`), `Unmapped` separate from `Not Assessable`, and `null` separate from `0` in `Health Score`.
-- **Honor ADR-0001..0007**:
+- **Honor ADR-0001..0008**:
   - Never compute star growth rate (`ADR-0001`).
   - Never treat `open_issues_count` or `deps.dev` `openIssuesCount` as pure open issues (`ADR-0002`, `ADR-0004`, `ADR-0005`).
   - Never key cached repositories by `full_name`; always key by numeric `database_id` and record `301` redirects as `ownership_transfer` (`ADR-0003`, `ADR-0004`).
   - Never send `Accept: application/vnd.npm.install-v1+json` when resolving npm repositories (`ADR-0005`).
   - Never read `deps.dev` cached `scorecard` as primary health truth (`ADR-0005`).
   - Never let a cache layer read its own refresh flag; `use_cache` is one pipeline input for both mapping and repository layers, and a failed repository refresh falls back to the cached snapshot with `stale_cache` (`ADR-0007`).
+  - Never construct `QuotaStatus` outside the pure `quota` module; a missing credential is `unauthenticated`, not a degradation, and the booleans must agree with `mode` (`ADR-0008`).
 - **Credential boundary**: `GITHUB_TOKEN` stays strictly in server-side env (`os.environ`). Never log it, embed it in API responses, or expose it to frontend code. Mask any diagnostic suffix to last 4 chars at most.
 
 ## 2. Architecture & Code Quality
