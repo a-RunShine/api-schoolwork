@@ -2,7 +2,7 @@
 
 **姓名**：何东波　**学号**：202430703090　**课程**：应用程序接口开发
 **时长**：12 分钟讲述 + 问答
-**对应版本**：清单级 `DepPulse`（`master` 分支）。旧的单仓库版答辩稿保留在 `提交/`，不要混用两版数字。
+**对应版本**：清单级 `DepPulse`（`master` 分支，含 ADR-0006..0008 的收尾重构）。旧的单仓库版答辩稿保留在 `提交/`，不要混用两版数字。
 
 ---
 
@@ -46,7 +46,7 @@ flowchart LR
   B --> C[包 → 仓库映射<br/>deps.dev + 版本级注册表]
   C --> D[按仓库去重<br/>数字 database_id]
   D --> E[GitHub GraphQL 批量取数<br/>12 个一批 + REST 301 兜底]
-  E --> F[评分与风险标签<br/>纯函数]
+  E --> F[评分 + 评估结论<br/>scoring / assessment]
   F --> G[FastAPI + SQLite WAL<br/>缓存 / 历史 / 导出]
   G --> H[单页控制台 / CLI / GitHub Action]
 ```
@@ -56,6 +56,7 @@ flowchart LR
 - **映射和取数分开**。清单里只有包名和版本，没有仓库地址，所以先映射到仓库，再去取数。
 - **按仓库去重**。`@babel/core` 和 `@babel/parser` 是同一个 monorepo，只查一次 GitHub。
 - **评分是纯函数**。同样的快照、同样的评估时间，永远得到同样的分。取数、评分、展示各自独立，测试可以只测评分。
+- **结论只有一份**。评分、风险标签、降级原因由 `assessment` 模块统一成一份 `AssessmentOutcome`；配额状态由 `quota` 模块统一构造。API、CLI、控制台读同一份结论，不各自解释字段。
 
 ---
 
@@ -110,7 +111,7 @@ flowchart LR
 
 ### 故障预案
 
-如果上游出错，界面会显示降级状态：没令牌是 `degraded`，配额耗尽或返回 403/429 是 `rate_limited`，并给出重置时间。这时不编数据，直接说明「现在拿不到上游数据」，然后播兜底录屏。
+如果上游出错，界面会显示对应状态：没令牌是 `unauthenticated`，本身不算降级；真正取不到数据时条目是 `degraded`；配额耗尽或返回 403/429 是 `rate_limited`，并给出重置时间。这时不编数据，直接说明「现在拿不到上游数据」，然后播兜底录屏。
 
 ---
 
@@ -166,7 +167,7 @@ GraphQL 按新名字查不到时，用 REST `GET /repos/{owner}/{repo}`，并且
 
 这样做的取舍是：不做 GitHub App、不签私钥、不开公网 webhook，省掉一整套运维；代价是需要手动配令牌。
 
-没有令牌时，GraphQL 完全不可用，因为 GitHub GraphQL 没有匿名模式。系统会降级到缓存和注册表信号，并明确标 `degraded`；配额耗尽标 `rate_limited`，给出重置时间。两种情况下都不会伪造 0 分。
+没有令牌时，GraphQL 完全不可用，因为 GitHub GraphQL 没有匿名模式。配额状态是 `unauthenticated`，本身不算降级；真正取不到数据时，条目的评估结果是 `degraded` 并带原因。配额耗尽才是 `rate_limited`，给出重置时间。三种情况都不会伪造 0 分。
 
 ---
 
@@ -201,5 +202,7 @@ GraphQL 按新名字查不到时，用 REST `GET /repos/{owner}/{repo}`，并且
 | 未映射（Unmapped） | 包找不到公开仓库 | 不可评估 |
 | 已归档（Archived） | 所有者主动停止维护 | 已弃用 |
 | 已弃用（Deprecated） | 注册表层面声明停止使用或撤回 | 已归档 |
+| 评估结果（Assessment Outcome） | 一次评估的唯一结论：状态、原因、评分、风险标签、降级信息 | 散落的 status / verdict |
+| 配额状态（Quota Status） | 凭证与配额的唯一记录：authenticated / unauthenticated / degraded / rate_limited | 限流状态、token 状态 |
 
 一句话记法：**健康分是给仓库的；包先映射到仓库，才有分。**
