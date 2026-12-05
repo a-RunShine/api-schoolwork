@@ -932,23 +932,27 @@ footer {
   }
 
   function itemScore(item) {
-    var verdict = item.verdict;
+    var outcome = item.outcome || {};
+    var verdict = outcome.verdict || {};
     var mapping = item.mapping || {};
-    if (verdict && verdict.reason === "unsupported_host") {
+    if (outcome.status === "not_assessable" && outcome.reason === "unsupported_host") {
       return { text: "暂不支持", cls: "na", sub: (mapping.repo_host || "非 GitHub 平台") };
     }
-    if (item.status === "unmapped") {
+    if (outcome.status === "unmapped") {
       return { text: "未映射", cls: "na", sub: "无公开仓库" };
     }
-    if (item.status === "degraded") {
-      return { text: "数据不可用", cls: "na", sub: "上游取数失败" };
+    if (outcome.status === "degraded") {
+      var degraded = outcome.degradation || {};
+      return { text: "降级", cls: "na", sub: degraded.message || "上游取数失败" };
     }
-    if (!verdict) { return { text: "—", cls: "na", sub: "" }; }
-    if (!verdict.assessable) {
+    if (outcome.status === "not_assessable") {
       return {
         text: "不可评估", cls: "na",
-        sub: verdict.reason === "archived" ? "仓库已归档" : "快照数据不足"
+        sub: outcome.message || (outcome.reason === "archived" ? "仓库已归档" : "快照数据不足")
       };
+    }
+    if (!verdict || verdict.score === null || verdict.score === undefined) {
+      return { text: "—", cls: "na", sub: "" };
     }
     return { text: String(verdict.score), cls: "", grade: verdict.grade, sub: verdict.grade_note || "" };
   }
@@ -981,23 +985,25 @@ footer {
 
   function repoLabel(item) {
     var mapping = item.mapping || {};
-    if (item.status === "unmapped" || !mapping.repo_full_name) { return "未映射到仓库"; }
+    var outcome = item.outcome || {};
+    if (outcome.status === "unmapped" || !mapping.repo_full_name) { return "未映射到仓库"; }
     return mapping.repo_full_name;
   }
 
   function repoCell(item) {
     var mapping = item.mapping || {};
     var repo = item.repository || {};
-    if (item.status === "unmapped" || !mapping.repo_full_name) {
+    var outcome = item.outcome || {};
+    if (outcome.status === "unmapped" || !mapping.repo_full_name) {
       return '<span class="muted">—</span>';
     }
     var parts = ['<div class="pkg-name">' + esc(mapping.repo_full_name) + "</div>"];
     var sub = [];
-    if (item.status === "not_assessable" && item.verdict && item.verdict.reason === "unsupported_host") {
+    if (outcome.status === "not_assessable" && outcome.reason === "unsupported_host") {
       sub.push("暂不支持该托管平台");
     } else {
       if (repo.is_archived) { sub.push("已归档"); }
-      var transferred = (item.risk_flags || []).some(function (flag) {
+      var transferred = (outcome.risk_flags || []).some(function (flag) {
         return flag.code === "ownership_transfer";
       });
       if (transferred) { sub.push("已改名或转移"); }
@@ -1009,7 +1015,8 @@ footer {
   }
 
   function flagsCell(item) {
-    var flags = item.risk_flags || [];
+    var outcome = item.outcome || {};
+    var flags = outcome.risk_flags || [];
     if (!flags.length) { return '<span class="muted">—</span>'; }
     return '<div class="flags">' + flags.map(flagBadge).join("") + "</div>";
   }
@@ -1018,12 +1025,14 @@ footer {
     var items = (state.scan && state.scan.items) || [];
     if (state.filter === "risk") {
       return items.filter(function (item) {
-        return (item.risk_flags && item.risk_flags.length) || item.status === "degraded" || item.status === "error";
+        var outcome = item.outcome || {};
+        return (outcome.risk_flags && outcome.risk_flags.length) || outcome.status === "degraded" || outcome.degradation;
       });
     }
     if (state.filter === "unmapped") {
       return items.filter(function (item) {
-        return item.status === "unmapped" || item.status === "not_assessable";
+        var outcome = item.outcome || {};
+        return outcome.status === "unmapped" || outcome.status === "not_assessable";
       });
     }
     return items;
@@ -1136,7 +1145,8 @@ footer {
       panel.innerHTML = "";
       return;
     }
-    var verdict = item.verdict || {};
+    var outcome = item.outcome || {};
+    var verdict = outcome.verdict || {};
     var repo = item.repository || {};
     var mapping = item.mapping || {};
     var profile = verdict.profile || repo.profile || null;
@@ -1181,8 +1191,8 @@ footer {
           (score.sub ? '<div class="score-note">' + esc(score.sub) + "</div>" : "") +
         "</div>" +
       "</div>" +
-      '<div class="flags" style="margin-top:14px">' + ((item.risk_flags || []).length
-        ? item.risk_flags.map(flagBadge).join("")
+      '<div class="flags" style="margin-top:14px">' + ((outcome.risk_flags || []).length
+        ? outcome.risk_flags.map(flagBadge).join("")
         : '<span class="badge ok">无风险标签</span>') + "</div>" +
       '<div class="detail-grid">' +
         "<div>" +
@@ -1190,7 +1200,9 @@ footer {
           '<div class="section"><h3>原始指标</h3><dl class="metrics">' + metrics + "</dl></div>" +
           (previousNames.length
             ? '<div class="note">历史名称：' + esc(previousNames.join(" → ")) + "</div>" : "") +
-          (item.error ? '<div class="note warn">降级原因：' + esc(item.error) + "</div>" : "") +
+          (outcome.degradation ? '<div class="note warn">降级原因：' + esc(outcome.degradation.message) + "</div>" : "") +
+          (outcome.message && outcome.status !== "assessed"
+            ? '<div class="note">' + esc(outcome.message) + "</div>" : "") +
         "</div>" +
         "<div>" +
           '<div class="section"><h3>替代方案</h3>' + alternativesHtml(item) + "</div>" +
@@ -1311,11 +1323,14 @@ footer {
   }
 
   function compareStatusLabel(item) {
-    var verdict = item.verdict || {};
+    var outcome = item.outcome || {};
     var mapping = item.mapping || {};
-    if (verdict.reason === "unsupported_host") { return "暂不支持 " + (mapping.repo_host || "该托管平台"); }
-    if (item.status === "unmapped") { return "未映射"; }
-    if (verdict && !verdict.assessable) { return "不可评估"; }
+    if (outcome.status === "not_assessable" && outcome.reason === "unsupported_host") {
+      return "暂不支持 " + (mapping.repo_host || "该托管平台");
+    }
+    if (outcome.status === "unmapped") { return "未映射"; }
+    if (outcome.status === "degraded") { return "降级"; }
+    if (outcome.status === "not_assessable") { return "不可评估"; }
     return "";
   }
 
@@ -1356,7 +1371,8 @@ footer {
 
     DIMS.forEach(function (dim) {
       rows.push(row(dim.label, function (item) {
-        var profile = (item.verdict && item.verdict.profile) || null;
+        var outcome = item.outcome || {};
+        var profile = (outcome.verdict && outcome.verdict.profile) || null;
         var value = profile ? profile[dim.key] : null;
         if (value === null || value === undefined) { return '<span class="cmp-note">—</span>'; }
         var width = Math.max(0, Math.min(100, Number(value)));
@@ -1375,7 +1391,8 @@ footer {
     }));
 
     rows.push(row("风险标签", function (item) {
-      var flags = item.risk_flags || [];
+      var outcome = item.outcome || {};
+      var flags = outcome.risk_flags || [];
       return flags.length ? '<div class="flags">' + flags.map(flagBadge).join("") + "</div>"
         : '<span class="cmp-note">无</span>';
     }));

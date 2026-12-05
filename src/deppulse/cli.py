@@ -130,15 +130,16 @@ def _fetch_markdown(client: httpx.Client, api_url: str, scan_id: str) -> str:
     return response.text
 
 
+def _outcome(item: dict[str, Any]) -> dict[str, Any]:
+    return item.get("outcome") or {}
+
+
 def _risk_flags(item: dict[str, Any]) -> list[str]:
-    codes = [str(flag.get("code")) for flag in item.get("risk_flags") or [] if flag.get("code")]
-    verdict = item.get("verdict") or {}
-    codes.extend(
+    return [
         str(flag.get("code"))
-        for flag in verdict.get("risk_flags") or []
+        for flag in _outcome(item).get("risk_flags") or []
         if flag.get("code")
-    )
-    return list(dict.fromkeys(codes))
+    ]
 
 
 def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[dict[str, Any]]:
@@ -157,7 +158,7 @@ def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[
                 "codes": hits,
                 "labels": [
                     str(flag.get("label") or flag.get("code"))
-                    for flag in (item.get("risk_flags") or [])
+                    for flag in _outcome(item).get("risk_flags") or []
                     if flag.get("code") in hits
                 ],
             }
@@ -165,17 +166,35 @@ def find_matching_risks(result: dict[str, Any], fail_on: Sequence[str]) -> list[
     return matches
 
 
+def _package_label(item: dict[str, Any]) -> str:
+    package = item.get("package") or {}
+    label = str(package.get("name") or "?")
+    if package.get("version"):
+        label += "@" + str(package["version"])
+    return label
+
+
+def _outcome_notes(result: dict[str, Any]) -> list[str]:
+    notes: list[str] = []
+    for item in result.get("items") or []:
+        outcome = _outcome(item)
+        degradation = outcome.get("degradation") or {}
+        message = degradation.get("message") or outcome.get("message")
+        if message:
+            notes.append(f"  - {_package_label(item)}: {message}")
+    return notes
+
+
 def _score_cell(item: dict[str, Any]) -> str:
-    status = item.get("status")
-    verdict = item.get("verdict") or {}
+    outcome = _outcome(item)
+    status = outcome.get("status")
+    verdict = outcome.get("verdict") or {}
     if status == "unmapped":
         return "未映射"
     if status == "degraded":
-        return "— 数据不可用"
-    if not verdict:
-        return "—"
-    if not verdict.get("assessable"):
-        if verdict.get("reason") == "unsupported_host":
+        return "— 降级"
+    if status == "not_assessable":
+        if outcome.get("reason") == "unsupported_host":
             return "— 暂不支持"
         return "— 不可评估"
     return str(verdict.get("score"))
@@ -209,21 +228,18 @@ def render_text(result: dict[str, Any], matches: Sequence[dict[str, Any]]) -> st
     headers = ("包", "仓库", "健康分", "等级", "风险标签")
     rows: list[tuple[str, ...]] = []
     for item in result.get("items") or []:
-        package = item.get("package") or {}
         mapping = item.get("mapping") or {}
-        verdict = item.get("verdict") or {}
-        label = str(package.get("name") or "?")
-        if package.get("version"):
-            label += "@" + str(package["version"])
+        outcome = _outcome(item)
+        verdict = outcome.get("verdict") or {}
         rows.append(
             (
-                label,
+                _package_label(item),
                 str(mapping.get("repo_full_name") or "未映射"),
                 _score_cell(item),
                 str(verdict.get("grade") or "-"),
                 ", ".join(
                     str(flag.get("label") or flag.get("code"))
-                    for flag in item.get("risk_flags") or []
+                    for flag in outcome.get("risk_flags") or []
                 )
                 or "-",
             )
@@ -240,6 +256,12 @@ def render_text(result: dict[str, Any], matches: Sequence[dict[str, Any]]) -> st
     lines.append("  ".join("-" * widths[index] for index in range(len(headers))))
     for row in rows:
         lines.append("  ".join(row[index].ljust(widths[index]) for index in range(len(headers))))
+
+    notes = _outcome_notes(result)
+    if notes:
+        lines.append("")
+        lines.append("状态说明：")
+        lines.extend(notes)
 
     lines.append("")
     if matches:

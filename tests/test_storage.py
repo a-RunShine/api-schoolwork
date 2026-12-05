@@ -7,6 +7,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from deppulse.models import (
+    AssessmentOutcome,
+    HealthProfile,
+    HealthVerdict,
     ManifestItemResult,
     ManifestScanResult,
     PackageMapping,
@@ -91,7 +94,18 @@ def _scan(scan_id: str = "scan-1", **overrides: object) -> ManifestScanResult:
         "items": [
             ManifestItemResult(
                 package=PackageRef(ecosystem="npm", name="request", version="2.88.2"),
-                status="assessed",
+                outcome=AssessmentOutcome(
+                    status="assessed",
+                    verdict=HealthVerdict(
+                        score=82,
+                        grade="良好",
+                        grade_note="活跃维护，可以放心依赖。",
+                        profile=HealthProfile(
+                            activity=80, maintenance=70, community=60, freshness=50
+                        ),
+                        assessed_at=NOW,
+                    ),
+                ),
             )
         ],
         "quota": QuotaStatus(token_configured=False),
@@ -237,6 +251,78 @@ def test_scan_result_json_is_queryable_sqlite(tmp_path) -> None:
     assert row[0] == "package.json"
     assert json.loads(row[1])["scan_id"] == "scan-1"
 
+def _insert_legacy_scan(path, scan_id: str = "legacy", *, created_at: datetime = NOW) -> None:
+    legacy = {
+        "scan_id": scan_id,
+        "manifest_type": "package.json",
+        "filename": "package.json",
+        "ecosystem": "npm",
+        "total_packages": 1,
+        "assessed_count": 1,
+        "not_assessable_count": 0,
+        "unmapped_count": 0,
+        "flagged_count": 0,
+        "unique_repos_count": 1,
+        "degraded": False,
+        "created_at": created_at.isoformat(),
+        "assessed_at": created_at.isoformat(),
+        "items": [
+            {
+                "package": {"ecosystem": "npm", "name": "request", "version": "2.88.2"},
+                "status": "assessed",
+                "verdict": {"assessable": True, "score": 82},
+            }
+        ],
+        "quota": None,
+    }
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            """
+            INSERT INTO manifest_scans (
+                scan_id, manifest_type, filename, ecosystem, total_packages,
+                assessed_count, not_assessable_count, unmapped_count, flagged_count,
+                unique_repos_count, degraded, created_at, result_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                scan_id,
+                "package.json",
+                "package.json",
+                "npm",
+                1,
+                1,
+                0,
+                0,
+                0,
+                1,
+                0,
+                created_at.isoformat(),
+                json.dumps(legacy),
+            ),
+        )
+
+
+def test_legacy_scan_payload_is_missing_instead_of_crashing(tmp_path) -> None:
+    path = tmp_path / "cache.db"
+    store = DepPulseStore(path)
+    _insert_legacy_scan(path)
+
+    assert store.get_scan("legacy") is None
+    assert store.list_scans() == []
+
+
+def test_list_scans_limit_counts_only_servable_rows(tmp_path) -> None:
+    path = tmp_path / "cache.db"
+    store = DepPulseStore(path)
+    store.save_scan(_scan("old", created_at=NOW - timedelta(days=2)))
+    store.save_scan(_scan("new", created_at=NOW))
+    _insert_legacy_scan(path, "legacy", created_at=NOW + timedelta(days=1))
+
+    assert [summary.scan_id for summary in store.list_scans(limit=2)] == ["new", "old"]
+    assert [summary.scan_id for summary in store.list_scans(limit=1)] == ["new"]
+    assert store.list_scans(limit=0) == []
+
+
 def test_unsampled_human_commit_count_round_trips_as_none(store: DepPulseStore) -> None:
     store.upsert_repository(
         _snapshot(recent_human_commits=None, unique_human_authors=None, top_author_share=None)
@@ -248,7 +334,6 @@ def test_unsampled_human_commit_count_round_trips_as_none(store: DepPulseStore) 
     assert stored.recent_human_commits is None
     assert stored.unique_human_authors is None
     assert stored.top_author_share is None
-
 
 
 def test_legacy_not_null_commit_column_is_relaxed_and_unsampled_zero_becomes_null(

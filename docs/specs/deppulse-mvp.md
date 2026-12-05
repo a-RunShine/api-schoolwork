@@ -24,8 +24,8 @@ Upgrade `RepoPulse` into `DepPulse`: a single-process Python (`FastAPI` + `SQLit
 
 ## Implementation Decisions
 
-- **Pure scoring and risk core**: Preserve the exact RepoPulse 4-dimension normalization formulas and default weights (`activity` 0.35, `maintenance` 0.30, `community` 0.20, `freshness` 0.15) with an explicit `assessed_at` timestamp input so identical snapshots always yield deterministic scores. Compute `Bus Factor` from the recent non-bot commit window (flagging `bus_factor_1` when human commit count >= 10 and top human contributor share >= 0.80) and emit discrete `Risk Flags` (`archived`, `deprecated`, `yanked`, `bus_factor_1`, `ownership_transfer`, `stale_180d`) alongside `Health Score` without modifying the 4-dimension score formula.
-- **Canonical snapshot and verdict shapes**:
+- **Pure scoring and assessment core**: Preserve the exact RepoPulse 4-dimension normalization formulas and default weights (`activity` 0.35, `maintenance` 0.30, `community` 0.20, `freshness` 0.15) with an explicit `assessed_at` timestamp input so identical snapshots always yield deterministic scores. Compute `Bus Factor` from the recent non-bot commit window (flagging `bus_factor_1` when human commit count >= 10 and top human contributor share >= 0.80). The pure `assessment` module owns status precedence and emits discrete `Risk Flags` (`archived`, `deprecated`, `yanked`, `bus_factor_1`, `ownership_transfer`, `stale_180d`) alongside the outcome without modifying the 4-dimension score formula.
+- **Canonical snapshot and outcome shapes**:
 
 ```text
 PackageRef:    { ecosystem: "npm"|"pypi"|"go", name: str, version: str|None }
@@ -36,10 +36,24 @@ RepoSnapshot:  { database_id: int, node_id: str|None, full_name: str,
                  commits_4w: int|None, recent_human_commits: int,
                  top_author_share: float|None, unique_human_authors: int|None,
                  fetched_at: datetime }
-HealthVerdict: { assessable: bool, reason: "archived"|"no_data"|None,
-                 score: int|None, grade: str|None, profile: dict[str, int|None],
-                 risk_flags: list[RiskFlag] }
+HealthVerdict: { score: int, grade: str|None, grade_note: str|None,
+                 profile: dict[str, int|None]|None, assessed_at: datetime|None }
+AssessmentOutcome: { status: "assessed"|"not_assessable"|"unmapped"|"degraded",
+                     reason: "archived"|"no_data"|"unsupported_host"|None,
+                     verdict: HealthVerdict|None,
+                     risk_flags: list[RiskFlag],
+                     degradation: { code: "stale_cache"|"upstream_unavailable"|"repo_not_found",
+                                    message: str }|None,
+                     message: str|None }
+ManifestItemResult: { package: PackageRef, mapping: PackageMapping|None,
+                      repository: RepoSnapshot|None, outcome: AssessmentOutcome,
+                      alternatives: list[AlternativeCandidate],
+                      alternatives_note: str|None, monorepo_shared_with: list[str] }
+RepoDetailResponse: { repository: RepoSnapshot, outcome: AssessmentOutcome,
+                      cache_stale: bool, quota: QuotaStatus }
 ```
+
+- **Single assessment result**: `outcome.status` has exactly four values and `error` is removed. `verdict` exists only when the repository is assessable and always carries an integer `score`; `reason` only for `not_assessable`; `risk_flags` live only on the outcome; `degradation` carries a code and a human-readable message. Status precedence is unsupported host → `not_assessable` (`unsupported_host`), no repository → `unmapped`, snapshot present → `assessed` or `not_assessable` (`archived`/`no_data`), no snapshot → `degraded`. An assessed result served from a stale cache carries `stale_cache` degradation so the item outcome names the reason. `scan.degraded` means at least one item outcome used degraded data (including `stale_cache`), while `quota.degraded` only describes the upstream quota/credential state; the two can differ, and the specific cause stays on the item outcome's `degradation`. Scans stored before this contract are not migrated or served, and `list_scans` skips them; anyone needing that history should export before upgrading.
 
 - **Two-stage package mapping with monorepo deduplication**: Resolve each parsed `PackageRef` first via `deps.dev` API v3 `GetVersion`, falling back to version-specific registry endpoints (`GET /{pkg}/{version}` on npm—never `application/vnd.npm.install-v1+json`—and `GET /pypi/{pkg}/{version}/json` with PEP 753 `project_urls` normalization on PyPI). Deduplicate resolved GitHub repositories by normalized `(owner/repo)` before upstream querying and persist by numeric `database_id`.
 - **Batched GraphQL enrichment + REST 301 recovery**: Query deduplicated repositories in chunks of 10–15 via GitHub GraphQL v4 aliases (`databaseId`, `id`, `nameWithOwner`, `isArchived`, `pushedAt`, `stargazerCount`, `forkCount`, `hasIssuesEnabled`, separate open/closed `issues` counts, `history(since)` 4-week count, and `history(first: 100)` commit authors). Whenever GraphQL returns `NOT_FOUND` or no cached `database_id` exists on a newly seen slug, invoke REST `GET /repos/{owner}/{repo}` with `follow_redirects=False` to detect and record `301` transfers, or `GET /repositories/{database_id}` for persistent resolution.
@@ -64,5 +78,5 @@ HealthVerdict: { assessable: bool, reason: "archived"|"no_data"|None,
 ## Further Notes
 
 - Canonical vocabulary: [GLOSSARY.md](../../GLOSSARY.md)
-- Architecture Decision Records: [0001](../adr/0001-community-heat-as-snapshot.md), [0002](../adr/0002-issue-closure-rate-via-search.md), [0003](../adr/0003-repo-identity-by-id.md), [0004](../adr/0004-graphql-batch-enrichment-with-rest-301-fallback.md), [0005](../adr/0005-deps-dev-plus-versioned-registry-mapping.md)
+- Architecture Decision Records: [0001](../adr/0001-community-heat-as-snapshot.md), [0002](../adr/0002-issue-closure-rate-via-search.md), [0003](../adr/0003-repo-identity-by-id.md), [0004](../adr/0004-graphql-batch-enrichment-with-rest-301-fallback.md), [0005](../adr/0005-deps-dev-plus-versioned-registry-mapping.md), [0006](../adr/0006-assessment-outcome-as-single-result.md)
 - Feasibility research: [2026-11-25-deppulse-feasibility.md](../research/2026-11-25-deppulse-feasibility.md)
