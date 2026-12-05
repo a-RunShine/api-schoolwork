@@ -524,6 +524,32 @@ def test_missing_token_with_fresh_cache_is_not_degraded(tmp_path) -> None:
     assert handler.requests == []
 
 
+def test_missing_token_with_stale_cache_explains_token_on_item(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream()
+    service, store = _service(handler, tmp_path, token=None)
+    store.upsert_mapping(
+        _mapping("request", "request/request", database_id=10101).model_copy(
+            update={"version": "2.88.2", "version_key": "2.88.2"}
+        )
+    )
+    store.upsert_repository(
+        _snapshot(10101, "request/request", fetched_at=FIXED_NOW - timedelta(days=30))
+    )
+
+    scan = run(service.analyze_manifest(manifest))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "stale_cache"
+    assert MISSING_TOKEN_REASON in item.outcome.degradation.message
+    assert scan.degraded is True
+    assert scan.quota is not None
+    assert scan.quota.mode == "unauthenticated"
+    assert scan.quota.degraded is False
+
+
 def test_invalid_token_scan_reports_degraded_with_reason(tmp_path) -> None:
     manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
     handler = Upstream(deps={"request": "request/request"}, graphql_status=401)
@@ -566,6 +592,10 @@ def test_rate_limited_scan_falls_back_to_stale_cache_and_marks_degraded(tmp_path
     assert scan.quota is not None
     assert scan.quota.rate_limited is True
     assert scan.quota.mode == "rate_limited"
+    markdown = service.render_scan_markdown(scan)
+    assert "`rate_limited`" in markdown
+    assert scan.quota.degraded_reason in markdown
+    assert "0 / -" in markdown
 
 
 def test_stale_cache_degradation_has_a_reason_even_when_quota_is_healthy(tmp_path) -> None:

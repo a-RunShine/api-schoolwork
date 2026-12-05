@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -129,6 +130,31 @@ def test_repo_detail_reports_stale_cache_from_old_snapshot(db_path) -> None:
 
     assert response.status_code == 200
     assert response.json()["cache_stale"] is True
+
+
+def test_repo_detail_refresh_keeps_rejected_credential_state(db_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"message": "Bad credentials"})
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    app = create_app(
+        db_path=db_path,
+        token="ghp_rejected",
+        http_client=http_client,
+        now_fn=lambda: NOW,
+    )
+    DepPulseStore(db_path).upsert_repository(_snapshot())
+
+    with TestClient(app) as client:
+        response = client.get("/api/repos/301", params={"refresh": "true"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["repository"]["database_id"] == 301
+    assert payload["quota"]["mode"] == "degraded"
+    assert payload["quota"]["degraded"] is True
+    assert payload["quota"]["rate_limited"] is False
+    assert payload["quota"]["degraded_reason"]
 
 
 def test_repo_detail_missing_returns_structured_404(client: TestClient) -> None:

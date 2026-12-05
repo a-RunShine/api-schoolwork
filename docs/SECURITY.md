@@ -10,8 +10,9 @@ DepPulse 服务端与浏览器之间的凭证边界，一句话：**令牌只活
 
 ## 无令牌时
 
-- 进入降级模式：`mode: degraded`（配额耗尽时是 `rate_limited`），`degraded` 为 `true`。
-- 扫描照常可用，但受匿名配额限制；取不到数据时健康分为空（`null`，界面显示 `—`），并在 `degraded_reason` 里说明原因。这与 "健康分低" 是两回事。
+- 配额状态是 `mode: unauthenticated`，`degraded` 为 `false`：没带凭证是一种身份状态，本身不是降级，也不带 `degraded_reason`（见 ADR-0008）。
+- 扫描照常可用，但会跳过 GitHub 取数；取不到数据时健康分为空（`null`，界面显示 `—`），原因记在对应条目的降级信息里（`upstream_unavailable`）。这与 "健康分低" 是两回事。若缓存里已有新鲜快照，扫描可直接完成且 `scan.degraded` 为 `false`。
+- 只有令牌被拒或上游不可用才是 `mode: degraded`，配额耗尽才是 `mode: rate_limited`；这两者才带 `degraded_reason`。
 
 ## 令牌不得做的事
 

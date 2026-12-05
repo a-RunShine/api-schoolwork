@@ -76,6 +76,27 @@ def unauthenticated() -> QuotaStatus:
     )
 
 
+def _degraded(
+    reason: str,
+    *,
+    limit: int | None,
+    remaining: int | None,
+    reset_at: datetime | None,
+    buckets: Buckets,
+) -> QuotaStatus:
+    return _build(
+        mode="degraded",
+        token_configured=True,
+        degraded=True,
+        rate_limited=False,
+        degraded_reason=reason,
+        limit=limit,
+        remaining=remaining,
+        reset_at=reset_at,
+        buckets=buckets,
+    )
+
+
 def invalid_credential(
     reason: str,
     *,
@@ -85,12 +106,8 @@ def invalid_credential(
     buckets: Buckets = None,
 ) -> QuotaStatus:
     """A configured credential was rejected upstream."""
-    return _build(
-        mode="degraded",
-        token_configured=True,
-        degraded=True,
-        rate_limited=False,
-        degraded_reason=reason,
+    return _degraded(
+        reason,
         limit=limit,
         remaining=remaining,
         reset_at=reset_at,
@@ -107,12 +124,8 @@ def unavailable(
     buckets: Buckets = None,
 ) -> QuotaStatus:
     """Upstream could not serve the request for a reason other than quota."""
-    return _build(
-        mode="degraded",
-        token_configured=True,
-        degraded=True,
-        rate_limited=False,
-        degraded_reason=reason,
+    return _degraded(
+        reason,
         limit=limit,
         remaining=remaining,
         reset_at=reset_at,

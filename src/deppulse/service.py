@@ -159,8 +159,9 @@ class DepPulseService:
             if fetched is None:
                 if cached is None:
                     return None
+                # Keep the quota the fetch actually reported (rejected credential,
+                # rate limit, upstream failure) instead of claiming a clean state.
                 snapshot = cached
-                quota = self._base_quota()
             else:
                 snapshot = self._store.upsert_repository(fetched)
 
@@ -520,7 +521,9 @@ def _normalize_compare_names(names: list[str]) -> list[str]:
 
 
 def _stale_snapshot_degradation(quota: QuotaStatus) -> Degradation:
-    if quota.degraded_reason:
+    if quota.mode == "unauthenticated":
+        message = "上游取数失败，使用缓存快照：" + MISSING_TOKEN_REASON
+    elif quota.degraded_reason:
         message = "上游取数失败，使用缓存快照：" + quota.degraded_reason
     else:
         message = "上游取数失败，使用缓存快照。"

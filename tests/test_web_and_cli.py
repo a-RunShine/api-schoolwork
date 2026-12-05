@@ -433,6 +433,28 @@ def test_cli_text_shows_degradation_reason(tmp_path) -> None:
     assert "GITHUB_TOKEN 未配置" in out
 
 
+def test_cli_text_quota_line_matches_payload_mode_and_reason(tmp_path) -> None:
+    payload = _scan_payload()
+    payload["quota"] = {
+        "token_configured": True,
+        "mode": "rate_limited",
+        "degraded": True,
+        "rate_limited": True,
+        "degraded_reason": "GitHub GraphQL 配额已耗尽，返回降级结果",
+        "limit": 5000,
+        "remaining": 0,
+    }
+
+    code, out, _err = _run(
+        tmp_path, handler=lambda request: httpx.Response(200, json=payload)
+    )
+
+    assert code == cli.EXIT_OK
+    assert "mode=rate_limited" in out
+    assert "remaining=0/5000" in out
+    assert "降级原因  GitHub GraphQL 配额已耗尽，返回降级结果" in out
+
+
 def test_cli_text_shows_not_assessable_message(tmp_path) -> None:
     payload = _scan_payload()
     payload["items"][0]["outcome"] = {
@@ -634,6 +656,7 @@ def test_index_and_service_use_quota_exhausted_terminology() -> None:
     assert "quota.degraded_reason" in html
     assert 'quota.mode === "rate_limited"' in html
     assert "quota.rate_limited" not in html
+    assert "quota.token_configured" not in html
     # The scan meta is driven by scan.degraded, not by the quota payload.
     assert "scan.degraded" in html
 

@@ -847,7 +847,7 @@ footer {
     if (!quota) { return; }
     // quota.degraded already covers rate limiting; mode carries the rest.
     var degraded = Boolean(quota.degraded);
-    $("quota-dot").className = "dot " + (degraded ? "warn" : (quota.token_configured ? "ok" : ""));
+    $("quota-dot").className = "dot " + (degraded ? "warn" : (quota.mode === "authenticated" ? "ok" : ""));
     if (degraded && !quota.degraded_reason) {
       $("quota-dot").title = "上游配额受限，结果可能来自缓存";
     }

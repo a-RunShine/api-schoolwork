@@ -321,6 +321,15 @@ def _quota_from_response(response: httpx.Response) -> QuotaStatus:
     )
 
 
+def _telemetry(status: QuotaStatus) -> dict[str, Any]:
+    """Carry the measured quota numbers into a re-shaped status."""
+    return {
+        "limit": status.limit,
+        "remaining": status.remaining,
+        "reset_at": status.reset_at,
+    }
+
+
 def _is_rate_limit_error(errors: Any) -> bool:
     if not isinstance(errors, list):
         return False
@@ -395,19 +404,9 @@ class GitHubEnrichmentClient:
             return None, unavailable("仓库按 database_id 查询失败")
         quota = _quota_from_response(response)
         if response.status_code == 401:
-            return None, invalid_credential(
-                INVALID_TOKEN_REASON,
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at,
-            )
+            return None, invalid_credential(INVALID_TOKEN_REASON, **_telemetry(quota))
         if response.status_code in {403, 429}:
-            return None, rate_limited(
-                RATE_LIMITED_REASON,
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at,
-            )
+            return None, rate_limited(RATE_LIMITED_REASON, **_telemetry(quota))
         if response.status_code != 200:
             return None, quota
 
@@ -449,36 +448,24 @@ class GitHubEnrichmentClient:
 
         quota = _quota_from_response(response)
         if response.status_code == 401:
-            return {}, {}, invalid_credential(
-                INVALID_TOKEN_REASON,
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at,
-            )
+            return {}, {}, invalid_credential(INVALID_TOKEN_REASON, **_telemetry(quota))
         if response.status_code in {403, 429}:
-            return {}, {}, rate_limited(
-                RATE_LIMITED_REASON,
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at or _reset_at_from_payload(self._json(response)),
+            telemetry = _telemetry(quota)
+            telemetry["reset_at"] = quota.reset_at or _reset_at_from_payload(
+                self._json(response)
             )
+            return {}, {}, rate_limited(RATE_LIMITED_REASON, **telemetry)
 
         payload = self._json(response)
         if not isinstance(payload, dict):
             return {}, {}, unavailable(
-                "GitHub GraphQL 返回无法解析的响应",
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at,
+                "GitHub GraphQL 返回无法解析的响应", **_telemetry(quota)
             )
 
         if _is_rate_limit_error(payload.get("errors")):
-            return {}, {}, rate_limited(
-                RATE_LIMITED_REASON,
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at or _reset_at_from_payload(payload),
-            )
+            telemetry = _telemetry(quota)
+            telemetry["reset_at"] = quota.reset_at or _reset_at_from_payload(payload)
+            return {}, {}, rate_limited(RATE_LIMITED_REASON, **telemetry)
 
         data = payload.get("data")
         if not isinstance(data, dict):
@@ -504,14 +491,14 @@ class GitHubEnrichmentClient:
             if redirect_target is not None:
                 redirects[slug] = redirect_target
 
-        quota.buckets = {
-            "graphql": RateLimitBucket(
-                limit=quota.limit,
-                remaining=quota.remaining,
-                reset_at=quota.reset_at,
-            )
-        }
-        return snapshots, redirects, quota
+        bucket = RateLimitBucket(
+            limit=quota.limit,
+            remaining=quota.remaining,
+            reset_at=quota.reset_at,
+        )
+        return snapshots, redirects, authenticated(
+            **(_telemetry(quota) | {"buckets": {"graphql": bucket}})
+        )
 
     async def _fetch_single_graphql(
         self,
