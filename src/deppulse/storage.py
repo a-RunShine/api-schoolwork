@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from deppulse.models import (
     ManifestScanResult,
     ManifestScanSummary,
@@ -431,39 +433,57 @@ class DepPulseStore:
             ).fetchone()
         if row is None:
             return None
-        return ManifestScanResult.model_validate_json(row["result_json"])
+        try:
+            return ManifestScanResult.model_validate_json(row["result_json"])
+        except ValidationError:
+            # Rows written before the AssessmentOutcome contract are not servable.
+            # Treat them as missing rather than turning a history request into a 500.
+            return None
 
     def list_scans(self, limit: int = 20) -> list[ManifestScanSummary]:
-        """Return scan summaries ordered newest first."""
+        """Return servable scan summaries ordered newest first.
+
+        Legacy rows whose stored result predates the AssessmentOutcome contract are
+        skipped rather than listed and then failing on open. The limit caps the
+        number of servable records; skipped rows do not fill it.
+        """
+        summaries: list[ManifestScanSummary] = []
+        if limit <= 0:
+            return summaries
         with self.connect() as conn:
             rows = conn.execute(
                 """
                 SELECT scan_id, manifest_type, filename, ecosystem, total_packages,
                        assessed_count, not_assessable_count, unmapped_count, flagged_count,
-                       unique_repos_count, degraded, created_at
+                       unique_repos_count, degraded, created_at, result_json
                 FROM manifest_scans
                 ORDER BY created_at DESC, scan_id ASC
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
-        return [
-            ManifestScanSummary(
-                scan_id=row["scan_id"],
-                manifest_type=row["manifest_type"],
-                filename=row["filename"],
-                ecosystem=row["ecosystem"],
-                total_packages=row["total_packages"],
-                assessed_count=row["assessed_count"],
-                not_assessable_count=row["not_assessable_count"],
-                unmapped_count=row["unmapped_count"],
-                flagged_count=row["flagged_count"],
-                unique_repos_count=row["unique_repos_count"],
-                degraded=bool(row["degraded"]),
-                created_at=_parse_iso(row["created_at"]),
+                """
             )
-            for row in rows
-        ]
+            for row in rows:
+                if len(summaries) >= limit:
+                    break
+                try:
+                    ManifestScanResult.model_validate_json(row["result_json"])
+                except ValidationError:
+                    continue
+                summaries.append(
+                    ManifestScanSummary(
+                        scan_id=row["scan_id"],
+                        manifest_type=row["manifest_type"],
+                        filename=row["filename"],
+                        ecosystem=row["ecosystem"],
+                        total_packages=row["total_packages"],
+                        assessed_count=row["assessed_count"],
+                        not_assessable_count=row["not_assessable_count"],
+                        unmapped_count=row["unmapped_count"],
+                        flagged_count=row["flagged_count"],
+                        unique_repos_count=row["unique_repos_count"],
+                        degraded=bool(row["degraded"]),
+                        created_at=_parse_iso(row["created_at"]),
+                    )
+                )
+        return summaries
 
 
 def _merged_previous_names(row: sqlite3.Row | None, snapshot: RepoSnapshot) -> list[str]:

@@ -4,15 +4,19 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from deppulse.models import PackageMapping, RepoSnapshot
+from deppulse.models import HealthVerdict, RepoSnapshot, ScoringResult
 from deppulse.scoring import (
     DEFAULT_WEIGHTS,
     compute_bus_factor,
     evaluate_repo_health,
-    evaluate_risk_flags,
 )
 
 ASSESSED_AT = datetime(2026, 11, 2, 6, 36, 39, tzinfo=UTC)
+
+
+def _verdict(result: ScoringResult):
+    assert result.verdict is not None
+    return result.verdict
 
 
 def _snapshot(**overrides: object) -> RepoSnapshot:
@@ -58,10 +62,10 @@ def test_evaluate_public_apis_reproduces_repopulse_formula() -> None:
         commits_4w=555,
     )
 
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    result = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    verdict = _verdict(result)
 
-    assert verdict.assessable is True
-    assert verdict.reason is None
+    assert result.reason is None
     assert verdict.profile is not None
     assert verdict.profile.activity == 74
     assert verdict.profile.maintenance == 94
@@ -69,7 +73,6 @@ def test_evaluate_public_apis_reproduces_repopulse_formula() -> None:
     assert verdict.profile.freshness == 100
     assert verdict.score == 89
     assert verdict.grade == "良好"
-    assert verdict.risk_flags == []
 
 
 def test_evaluate_issue_disabled_repo_renormalizes_remaining_weights() -> None:
@@ -85,9 +88,8 @@ def test_evaluate_issue_disabled_repo_renormalizes_remaining_weights() -> None:
         commits_4w=4941,
     )
 
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    verdict = _verdict(evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT))
 
-    assert verdict.assessable is True
     assert verdict.profile is not None
     assert verdict.profile.activity == 100
     assert verdict.profile.maintenance is None
@@ -113,10 +115,10 @@ def test_zero_metrics_yield_zero_score_distinct_from_null() -> None:
         unique_human_authors=0,
     )
 
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    result = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    verdict = _verdict(result)
 
-    assert verdict.assessable is True
-    assert verdict.reason is None
+    assert result.reason is None
     assert verdict.profile is not None
     assert verdict.profile.activity == 0
     assert verdict.profile.maintenance == 0
@@ -139,9 +141,8 @@ def test_zero_stars_and_forks_with_active_commits_matches_yijian_rili() -> None:
         commits_4w=65,
     )
 
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    verdict = _verdict(evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT))
 
-    assert verdict.assessable is True
     assert verdict.profile is not None
     assert verdict.profile.activity == 49
     assert verdict.profile.maintenance == 98
@@ -151,7 +152,7 @@ def test_zero_stars_and_forks_with_active_commits_matches_yijian_rili() -> None:
     assert verdict.grade == "平稳"
 
 
-def test_archived_repo_is_not_assessable_with_null_score_and_archived_flag() -> None:
+def test_archived_repo_returns_archived_reason_without_verdict() -> None:
     snapshot = _snapshot(
         database_id=3228505,
         full_name="atom/atom",
@@ -164,16 +165,10 @@ def test_archived_repo_is_not_assessable_with_null_score_and_archived_flag() -> 
         commits_4w=0,
     )
 
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    result = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
 
-    assert verdict.assessable is False
-    assert verdict.reason == "archived"
-    assert verdict.score is None
-    assert verdict.grade is None
-    assert verdict.profile is None
-    flag_codes = {flag.code for flag in verdict.risk_flags}
-    assert "archived" in flag_codes
-    assert "stale_180d" in flag_codes
+    assert result.verdict is None
+    assert result.reason == "archived"
 
 
 def test_all_dimensions_missing_returns_no_data_not_assessable() -> None:
@@ -187,21 +182,20 @@ def test_all_dimensions_missing_returns_no_data_not_assessable() -> None:
         commits_4w=None,
     )
 
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
+    result = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
 
-    assert verdict.assessable is False
-    assert verdict.reason == "no_data"
-    assert verdict.score is None
-    assert verdict.grade is None
-    assert verdict.profile is None
+    assert result.verdict is None
+    assert result.reason == "no_data"
 
 
 def test_evaluate_health_is_deterministic_for_frozen_assessed_at() -> None:
     snapshot = _snapshot(pushed_at=ASSESSED_AT - timedelta(days=200))
 
-    v1 = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
-    v2 = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
-    v_later = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT + timedelta(days=300))
+    v1 = _verdict(evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT))
+    v2 = _verdict(evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT))
+    v_later = _verdict(
+        evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT + timedelta(days=300))
+    )
 
     assert v1 == v2
     assert v1.score is not None and v_later.score is not None
@@ -226,7 +220,7 @@ def test_grade_boundaries_and_custom_weights() -> None:
             open_issues=100 - maintenance_closed,
             closed_issues=maintenance_closed,
         )
-        verdict = evaluate_repo_health(snap, assessed_at=ASSESSED_AT)
+        verdict = _verdict(evaluate_repo_health(snap, assessed_at=ASSESSED_AT))
         assert verdict.score == maintenance_closed
         assert verdict.grade == expected_grade
 
@@ -238,10 +232,12 @@ def test_grade_boundaries_and_custom_weights() -> None:
         closed_issues=0,  # maintenance = 0
         commits_4w=0,  # activity = 0
     )
-    verdict_fresh_heavy = evaluate_repo_health(
-        custom_snap,
-        assessed_at=ASSESSED_AT,
-        weights={"activity": 0.10, "maintenance": 0.10, "community": 0.10, "freshness": 0.70},
+    verdict_fresh_heavy = _verdict(
+        evaluate_repo_health(
+            custom_snap,
+            assessed_at=ASSESSED_AT,
+            weights={"activity": 0.10, "maintenance": 0.10, "community": 0.10, "freshness": 0.70},
+        )
     )
     assert verdict_fresh_heavy.score == 70
     assert verdict_fresh_heavy.grade == "平稳"
@@ -339,91 +335,9 @@ def test_compute_bus_factor_handles_empty_or_bot_only_commits() -> None:
     assert bot_only.window_span_days == pytest.approx(0.0)
 
 
-def test_risk_flags_emit_independently_without_altering_numeric_score() -> None:
-    baseline = _snapshot(
-        full_name="new-owner/lib",
-        previous_names=[],
-        pushed_at=ASSESSED_AT - timedelta(days=180),  # exactly 180d -> NOT > 180d
-        recent_human_commits=9,  # below threshold 10
-        top_author_share=1.0,
-    )
-    baseline_verdict = evaluate_repo_health(baseline, assessed_at=ASSESSED_AT)
-    assert baseline_verdict.risk_flags == []
-
-    flagged_snapshot = _snapshot(
-        full_name="new-owner/lib",
-        previous_names=["old-owner/lib"],
-        pushed_at=ASSESSED_AT - timedelta(days=180, seconds=1),  # > 180d
-        recent_human_commits=10,
-        top_author_share=0.80,
-    )
-    mapping = PackageMapping(
-        ecosystem="pypi",
-        name="legacy-lib",
-        version="1.0.0",
-        repo_host="github.com",
-        repo_full_name="new-owner/lib",
-        is_deprecated=True,
-        is_yanked=True,
-        fetched_at=ASSESSED_AT,
-    )
-
-    flagged_verdict = evaluate_repo_health(
-        flagged_snapshot,
-        assessed_at=ASSESSED_AT,
-        mapping=mapping,
-    )
-
-    # Flags do not modify the 4-dimension numeric score!
-    stale_only_no_flags_snap = _snapshot(
-        full_name="new-owner/lib",
-        previous_names=[],
-        pushed_at=ASSESSED_AT - timedelta(days=180, seconds=1),
-        recent_human_commits=20,
-        top_author_share=0.5,
-    )
-    assert flagged_verdict.score == evaluate_repo_health(
-        stale_only_no_flags_snap, assessed_at=ASSESSED_AT
-    ).score
-
-    codes = {f.code for f in flagged_verdict.risk_flags}
-    assert codes == {
-        "deprecated",
-        "yanked",
-        "bus_factor_1",
-        "ownership_transfer",
-        "stale_180d",
-    }
-
-    # Package-level flags still surface even when snapshot is None (Unmapped package)
-    unmapped_flags = evaluate_risk_flags(None, ASSESSED_AT, mapping=mapping)
-    assert {f.code for f in unmapped_flags} == {"deprecated", "yanked"}
-
-
-def test_bus_factor_flag_requires_measured_human_commit_sample() -> None:
-    measured = _snapshot(
-        full_name="solo/measured",
-        recent_human_commits=10,
-        top_author_share=1.0,
-    )
-    unsampled = _snapshot(
-        full_name="solo/unsampled",
-        recent_human_commits=None,
-        top_author_share=1.0,
-    )
-
-    measured_codes = {f.code for f in evaluate_risk_flags(measured, ASSESSED_AT)}
-    unsampled_codes = {f.code for f in evaluate_risk_flags(unsampled, ASSESSED_AT)}
-
-    assert "bus_factor_1" in measured_codes
-    assert "bus_factor_1" not in unsampled_codes
-
-
-def test_missing_human_commit_sample_is_none_not_zero() -> None:
-    snapshot = _snapshot(full_name="org/unsampled", recent_human_commits=None)
-
-    verdict = evaluate_repo_health(snapshot, assessed_at=ASSESSED_AT)
-
-    assert verdict.assessable is True
-    assert "bus_factor_1" not in {f.code for f in verdict.risk_flags}
+def test_scoring_result_carries_exactly_one_of_verdict_or_reason() -> None:
+    with pytest.raises(ValueError):
+        ScoringResult()
+    with pytest.raises(ValueError):
+        ScoringResult(verdict=HealthVerdict(score=1), reason="no_data")
 
