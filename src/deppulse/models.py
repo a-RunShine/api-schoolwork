@@ -263,7 +263,11 @@ class RateLimitBucket(BaseModel):
 
 
 class QuotaStatus(BaseModel):
-    """Server-side upstream rate-limit and degradation status (never carries secrets)."""
+    """Server-side upstream rate-limit and degradation status (never carries secrets).
+
+    Build these through ``deppulse.quota``; the validator below only lets one
+    consistent shape per mode through, so booleans and reason cannot drift.
+    """
 
     token_configured: bool = False
     mode: QuotaMode = "unauthenticated"
@@ -274,6 +278,42 @@ class QuotaStatus(BaseModel):
     remaining: int | None = None
     reset_at: datetime | None = None
     buckets: dict[str, RateLimitBucket] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _mode_consistency(self) -> "QuotaStatus":
+        if self.mode == "unauthenticated":
+            if self.token_configured:
+                raise ValueError("unauthenticated quota must not claim a credential")
+            if self.degraded or self.rate_limited:
+                raise ValueError("unauthenticated quota is not a degradation")
+            if self.degraded_reason is not None:
+                raise ValueError("unauthenticated quota carries no degraded_reason")
+        elif self.mode == "authenticated":
+            if not self.token_configured:
+                raise ValueError("authenticated quota requires token_configured=true")
+            if self.degraded or self.rate_limited:
+                raise ValueError("authenticated quota is not degraded or rate limited")
+            if self.degraded_reason is not None:
+                raise ValueError("authenticated quota carries no degraded_reason")
+        elif self.mode == "degraded":
+            if not self.token_configured:
+                raise ValueError("degraded quota requires token_configured=true")
+            if not self.degraded:
+                raise ValueError("degraded quota requires degraded=true")
+            if self.rate_limited:
+                raise ValueError("degraded quota must use the rate_limited mode instead")
+            if not self.degraded_reason:
+                raise ValueError("degraded quota requires a degraded_reason")
+        elif self.mode == "rate_limited":
+            if not self.token_configured:
+                raise ValueError("rate_limited quota requires token_configured=true")
+            if not self.degraded:
+                raise ValueError("rate_limited quota requires degraded=true")
+            if not self.rate_limited:
+                raise ValueError("rate_limited quota requires rate_limited=true")
+            if not self.degraded_reason:
+                raise ValueError("rate_limited quota requires a degraded_reason")
+        return self
 
 
 class AlternativeCandidate(BaseModel):

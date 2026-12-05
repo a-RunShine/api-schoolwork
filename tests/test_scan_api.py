@@ -294,7 +294,9 @@ def test_analyze_without_token_degrades_items(tmp_path) -> None:
     assert item["outcome"]["degradation"]["code"] == "upstream_unavailable"
     assert item["outcome"]["degradation"]["message"]
     assert "error" not in item
-    assert payload["quota"]["mode"] == "degraded"
+    assert payload["quota"]["mode"] == "unauthenticated"
+    assert payload["quota"]["degraded"] is False
+    assert payload["quota"]["degraded_reason"] is None
 
 
 # ---------------------------------------------------------------------------

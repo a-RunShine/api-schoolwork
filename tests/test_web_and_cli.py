@@ -628,10 +628,14 @@ def test_index_and_service_use_quota_exhausted_terminology() -> None:
     # Console copy is also a contract: an exhausted upstream quota must tell the user that
     # results may come from cache, not just flip a dot colour.
     assert "上游配额耗尽" in html
-    # The console must surface an exhausted upstream quota as its own warning state,
-    # driven by the quota payload rather than by any particular string.
-    assert "quota.rate_limited" in html
+    # The quota indicator is driven by quota.degraded (which already includes rate
+    # limiting) plus mode; it must not re-derive degradation from rate_limited.
+    assert "quota.degraded" in html
     assert "quota.degraded_reason" in html
+    assert 'quota.mode === "rate_limited"' in html
+    assert "quota.rate_limited" not in html
+    # The scan meta is driven by scan.degraded, not by the quota payload.
+    assert "scan.degraded" in html
 
 
 def test_pyproject_declares_deppulse_console_script() -> None:
