@@ -277,7 +277,7 @@ class DepPulseService:
         )
         groups = deduplicate_repo_slugs(mappings)
         snapshots_by_slug, degradations_by_slug, quota = await self._resolve_repositories(
-            groups, assessed_at=assessed_at
+            groups, use_cache=use_cache, assessed_at=assessed_at
         )
 
         items = [
@@ -329,6 +329,7 @@ class DepPulseService:
         self,
         groups: dict[str, list[PackageMapping]],
         *,
+        use_cache: bool,
         assessed_at: datetime,
     ) -> tuple[dict[str, RepoSnapshot], dict[str, Degradation], QuotaStatus]:
         quota = self._base_quota()
@@ -345,9 +346,11 @@ class DepPulseService:
                 cached = self._repository_from_mapping_ids(mappings)
             if cached is None:
                 to_fetch.append(_preferred_slug(mappings, fallback=slug))
-            elif self._store.repository_is_fresh(cached, now=assessed_at):
+            elif use_cache and self._store.repository_is_fresh(cached, now=assessed_at):
                 fresh[slug] = cached
             else:
+                # ``use_cache=False`` still keeps the cached snapshot as a fallback
+                # when the refresh fails; it just cannot satisfy the request directly.
                 stale[slug] = cached
                 to_fetch.append(_preferred_slug(mappings, fallback=slug))
 

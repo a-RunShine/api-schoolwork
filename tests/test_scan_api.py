@@ -493,6 +493,74 @@ def test_compare_accepts_repeated_query_params(tmp_path) -> None:
     assert len(response.json()["items"]) == 2
 
 
+def test_compare_use_cache_param_controls_cache_bypass(tmp_path) -> None:
+    from deppulse.models import PackageMapping, RepoSnapshot
+
+    handler = Upstream(
+        deps={"request": "request/request", "undici": "nodejs/undici"},
+        repos={
+            "request/request": _graphql_repo(10101, "request/request"),
+            "nodejs/undici": _graphql_repo(20202, "nodejs/undici"),
+        },
+    )
+    store = DepPulseStore(tmp_path / "cache.db")
+    for name, slug, database_id in (
+        ("request", "request/request", 10101),
+        ("undici", "nodejs/undici", 20202),
+    ):
+        store.upsert_mapping(
+            PackageMapping(
+                ecosystem="npm",
+                name=name,
+                repo_host="github.com",
+                repo_full_name=slug,
+                database_id=database_id,
+                fetched_at=NOW,
+            )
+        )
+        store.upsert_repository(
+            RepoSnapshot(
+                database_id=database_id,
+                full_name=slug,
+                pushed_at=NOW - timedelta(days=3),
+                stars=10,
+                forks=1,
+                has_issues_enabled=True,
+                open_issues=1,
+                closed_issues=1,
+                commits_4w=1,
+                recent_human_commits=1,
+                top_author_share=0.5,
+                unique_human_authors=2,
+                fetched_at=NOW,
+            )
+        )
+
+    with _client(tmp_path, handler) as client:
+        cached = client.get(
+            "/api/packages/compare",
+            params={"ecosystem": "npm", "packages": "request,undici"},
+        )
+        assert cached.status_code == 200
+        assert handler.requests == []
+
+        refreshed = client.get(
+            "/api/packages/compare",
+            params={
+                "ecosystem": "npm",
+                "packages": "request,undici",
+                "use_cache": "false",
+            },
+        )
+
+    assert refreshed.status_code == 200
+    assert all(
+        item["outcome"]["status"] == "assessed" for item in refreshed.json()["items"]
+    )
+    assert any("api.deps.dev" in url for url in handler.requests)
+    assert any(url.endswith("/graphql") for url in handler.requests)
+
+
 def test_compare_rejects_too_few_names(tmp_path) -> None:
     with _client(tmp_path, Upstream()) as client:
         response = client.get(

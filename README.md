@@ -15,6 +15,7 @@
 - **GitHub GraphQL v4 批量取数与 301 回退（`src/deppulse/clients/github.py`）**：按每批 12 个仓库用别名一次取回剔除 PR 的 `issues` 计数、近 4 周提交计数、`Bus Factor` 人类作者集中度，遇改名/转移自动回退 REST 探测 `301` 并记录 `previous_names`；无凭证或配额耗尽时安全降级。
 - **确定性评分与单一评估结果（`src/deppulse/scoring.py`、`src/deppulse/assessment.py`）**：完整保留 RepoPulse 4 维 0–100 模型与 `null` vs `0` 语义；纯 `assessment` module 统一产出 `AssessmentOutcome`，独立叠加 `archived`、`deprecated`、`yanked`、`bus_factor_1`、`ownership_transfer`、`stale_180d` 六类预警标签，并将非 GitHub 托管库区分为 `not_assessable / unsupported_host` 而非 `unmapped`。
 - **服务端持久化与入口（`src/deppulse/storage.py`、`src/deppulse/app.py`、`src/deppulse/cli.py`）**：`FastAPI + SQLite (WAL)` 缓存与历史审计导出（JSON/Markdown），单页 Web 控制台位于 `GET /`，并提供 `deppulse` CLI 与 `.github/workflows/deppulse-check.example.yml`。
+- **刷新策略（`src/deppulse/service.py`、`src/deppulse/app.py`）**：`use_cache` 是评估流水线的单一输入，同时作用于包映射与仓库快照两层。`use_cache=false` 表示先绕过缓存向上游取数；仓库取数失败时回退缓存快照，item 仍为 `assessed` 并标 `stale_cache` 降级，映射取不到则保持 `unmapped`。横向对比接口同样接受可选的 `use_cache` 查询参数（默认 `true`），默认 TTL 行为与仓库详情的 `refresh` 不变。详见 ADR-0007。
 
 ### 快速运行与测试
 
@@ -48,7 +49,7 @@ node scripts/check_layout_stability.mjs --serve
 ### 工程与历史课程目录说明
 
 - `src/deppulse/`、`tests/`、`pyproject.toml`、`CODING_STANDARDS.md`：DepPulse 工程代码、标准与单测。
-- `docs/specs/deppulse-mvp.md`、`docs/adr/`、`docs/research/`、`docs/wiki/`、`GLOSSARY.md`：规格书、架构决策记录（ADR-0001..0006）、可行性调研、Wiki 与领域词汇表。
+- `docs/specs/deppulse-mvp.md`、`docs/adr/`、`docs/research/`、`docs/wiki/`、`GLOSSARY.md`：规格书、架构决策记录（ADR-0001..0007）、可行性调研、Wiki 与领域词汇表。
 - `build/` 与 `提交/`：课程基线（Git tag `v0-coursework`）的三次实验抓包数据、报告生成源码与提交压缩包。
 
 ---

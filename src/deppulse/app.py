@@ -308,6 +308,7 @@ def create_app(
         request: Request,
         ecosystem: Annotated[Ecosystem, Query()],
         packages: Annotated[list[str], Query()] = (),
+        use_cache: bool = Query(default=True),
     ) -> PackageCompareResponse:
         names: list[str] = []
         for value in packages or []:
@@ -315,7 +316,9 @@ def create_app(
 
         current = _ensure_service(request.app)
         try:
-            result = await current.compare_packages(ecosystem, names)
+            result = await current.compare_packages(
+                ecosystem, names, use_cache=use_cache
+            )
         except ValueError as exc:
             raise HTTPException(
                 status_code=422,

@@ -576,6 +576,64 @@ def test_use_cache_false_remaps_even_when_cache_is_fresh(tmp_path) -> None:
     assert any("api.deps.dev" in url for url in handler.requests)
 
 
+def test_use_cache_false_refetches_repository_even_when_cache_is_fresh(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(
+        deps={"request": "request/request"},
+        repos={"request/request": _graphql_repo(10101, "request/request", commits_4w=99)},
+    )
+    service, store = _service(handler, tmp_path)
+    store.upsert_mapping(_mapping("request", "request/request", database_id=10101))
+    store.upsert_repository(_snapshot(10101, "request/request", commits_4w=1))
+
+    scan = run(service.analyze_manifest(manifest, use_cache=False))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.repository is not None
+    assert item.repository.commits_4w == 99
+    assert item.outcome.degradation is None
+    assert any(url.endswith("/graphql") for url in handler.requests)
+    assert store.get_repository(10101).commits_4w == 99
+
+
+def test_use_cache_false_falls_back_to_cached_snapshot_when_refresh_fails(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(deps={"request": "request/request"}, graphql_status=403)
+    service, store = _service(handler, tmp_path)
+    store.upsert_mapping(_mapping("request", "request/request", database_id=10101))
+    store.upsert_repository(_snapshot(10101, "request/request", commits_4w=7))
+
+    scan = run(service.analyze_manifest(manifest, use_cache=False))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.outcome.verdict is not None
+    assert item.repository is not None
+    assert item.repository.commits_4w == 7
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "stale_cache"
+    assert item.outcome.degradation.message
+    assert scan.degraded is True
+    assert scan.quota is not None
+    assert scan.quota.rate_limited is True
+
+
+def test_use_cache_false_mapping_failure_stays_unmapped(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream()
+    service, store = _service(handler, tmp_path)
+    store.upsert_mapping(_mapping("request", "request/request", database_id=10101))
+    store.upsert_repository(_snapshot(10101, "request/request"))
+
+    scan = run(service.analyze_manifest(manifest, use_cache=False))
+
+    item = scan.items[0]
+    assert item.outcome.status == "unmapped"
+    assert item.repository is None
+    assert handler.graphql_bodies == []
+
+
 # ---------------------------------------------------------------------------
 # Compare
 # ---------------------------------------------------------------------------
@@ -614,6 +672,41 @@ def test_compare_deduplicates_names_case_insensitively(tmp_path) -> None:
     result = run(service.compare_packages("npm", ["request", "Undici", "REQUEST"]))
 
     assert [item.package.name for item in result.items] == ["request", "Undici"]
+
+
+def test_compare_use_cache_false_refetches_even_when_cache_is_fresh(tmp_path) -> None:
+    handler = Upstream(
+        deps={"request": "request/request", "undici": "nodejs/undici"},
+        repos={
+            "request/request": _graphql_repo(10101, "request/request", commits_4w=88),
+            "nodejs/undici": _graphql_repo(20202, "nodejs/undici"),
+        },
+    )
+    service, store = _service(handler, tmp_path)
+    store.upsert_mapping(_mapping("request", "request/request", database_id=10101))
+    store.upsert_mapping(_mapping("undici", "nodejs/undici", database_id=20202))
+    store.upsert_repository(_snapshot(10101, "request/request", commits_4w=1))
+    store.upsert_repository(_snapshot(20202, "nodejs/undici"))
+
+    result = run(service.compare_packages("npm", ["request", "undici"], use_cache=False))
+
+    assert [item.outcome.status for item in result.items] == ["assessed", "assessed"]
+    assert [item.repository.commits_4w for item in result.items] == [88, 12]
+    assert handler.graphql_bodies
+
+
+def test_compare_use_cache_default_serves_fresh_cache_without_upstream(tmp_path) -> None:
+    handler = Upstream()
+    service, store = _service(handler, tmp_path)
+    store.upsert_mapping(_mapping("request", "request/request", database_id=10101))
+    store.upsert_mapping(_mapping("undici", "nodejs/undici", database_id=20202))
+    store.upsert_repository(_snapshot(10101, "request/request"))
+    store.upsert_repository(_snapshot(20202, "nodejs/undici"))
+
+    result = run(service.compare_packages("npm", ["request", "undici"]))
+
+    assert [item.outcome.status for item in result.items] == ["assessed", "assessed"]
+    assert handler.requests == []
 
 
 @pytest.mark.parametrize(
