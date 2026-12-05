@@ -619,6 +619,28 @@ def test_use_cache_false_falls_back_to_cached_snapshot_when_refresh_fails(tmp_pa
     assert scan.quota.rate_limited is True
 
 
+def test_use_cache_false_rename_falls_back_to_cached_snapshot_on_failure(tmp_path) -> None:
+    manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
+    handler = Upstream(deps={"request": "newowner/request"}, graphql_status=403)
+    service, store = _service(handler, tmp_path)
+    store.upsert_mapping(
+        _mapping("request", "oldowner/request", database_id=10101).model_copy(
+            update={"version": "2.88.2", "version_key": "2.88.2"}
+        )
+    )
+    store.upsert_repository(_snapshot(10101, "oldowner/request", commits_4w=7))
+
+    scan = run(service.analyze_manifest(manifest, use_cache=False))
+
+    item = scan.items[0]
+    assert item.outcome.status == "assessed"
+    assert item.outcome.verdict is not None
+    assert item.repository is not None
+    assert item.repository.database_id == 10101
+    assert item.outcome.degradation is not None
+    assert item.outcome.degradation.code == "stale_cache"
+
+
 def test_use_cache_false_mapping_failure_stays_unmapped(tmp_path) -> None:
     manifest = json.dumps({"dependencies": {"request": "^2.88.2"}})
     handler = Upstream()

@@ -11,6 +11,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from deppulse.app import create_app
+from deppulse.models import PackageMapping, RepoSnapshot
 from deppulse.storage import DepPulseStore
 
 NOW = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
@@ -494,8 +495,6 @@ def test_compare_accepts_repeated_query_params(tmp_path) -> None:
 
 
 def test_compare_use_cache_param_controls_cache_bypass(tmp_path) -> None:
-    from deppulse.models import PackageMapping, RepoSnapshot
-
     handler = Upstream(
         deps={"request": "request/request", "undici": "nodejs/undici"},
         repos={

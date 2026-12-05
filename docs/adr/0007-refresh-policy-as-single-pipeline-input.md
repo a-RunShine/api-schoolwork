@@ -7,7 +7,7 @@ Status: accepted
 我们决定把刷新策略收敛成一个输入：`analyze_manifest` 与 `compare_packages` 接收同一个 `use_cache`，沿共用的评估流水线同时传给映射层与仓库层，任何一层都不再读自己的开关。语义是「先绕过缓存去上游取新数据」，不是「绝不使用缓存」：
 
 - 映射层：`use_cache=false` 时跳过缓存直接解析上游。解析不到仓库就保持 `unmapped`，不拿旧映射兜底——旧映射可能正是错的。
-- 仓库层：`use_cache=false` 时，即使缓存快照仍在 TTL 内也不直接采用，而是向上游重取；重取失败则回退到缓存快照，item 仍是 `assessed`，并在 `AssessmentOutcome` 上标 `stale_cache` 降级与可读原因。重取成功仍照常落库。
+- 仓库层：`use_cache=false` 时，即使缓存快照仍在 TTL 内也不直接采用，而是向上游重取；重取失败则回退到缓存快照，item 仍是 `assessed`，并在 `AssessmentOutcome` 上标 `stale_cache` 降级与可读原因。重取成功仍照常落库。重取映射会丢掉仓库数字 `id`，因此若新名称在上游不可达，用旧映射的 `database_id` 找到缓存快照兜底，同样只作回退、不当作新鲜结果。
 - 降级词表复用 `stale_cache`，不新增代码；消息只说明「上游取数失败、使用了缓存快照」，不声称缓存本身已过期。
 
 横向对比接口新增可选查询参数 `use_cache`（默认 `true`）。仓库详情现有的 `refresh` 保持不变：它是单仓库关注点，不属于这条流水线策略。CLI 与 GitHub Action 仍使用服务端默认 TTL，`--refresh` 开关留作后续。

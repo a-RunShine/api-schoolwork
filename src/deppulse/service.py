@@ -272,12 +272,15 @@ class DepPulseService:
         use_cache: bool,
         assessed_at: datetime,
     ) -> tuple[list[ManifestItemResult], QuotaStatus, int]:
-        mappings = await self._resolve_mappings(
+        mappings, prior_ids_by_slug = await self._resolve_mappings(
             packages, use_cache=use_cache, assessed_at=assessed_at
         )
         groups = deduplicate_repo_slugs(mappings)
         snapshots_by_slug, degradations_by_slug, quota = await self._resolve_repositories(
-            groups, use_cache=use_cache, assessed_at=assessed_at
+            groups,
+            prior_ids_by_slug=prior_ids_by_slug,
+            use_cache=use_cache,
+            assessed_at=assessed_at,
         )
 
         items = [
@@ -299,14 +302,17 @@ class DepPulseService:
         *,
         use_cache: bool,
         assessed_at: datetime,
-    ) -> list[PackageMapping]:
+    ) -> tuple[list[PackageMapping], dict[str, int]]:
         resolved: dict[int, PackageMapping] = {}
+        cached_by_index: dict[int, PackageMapping] = {}
         pending: list[int] = []
 
         for index, package in enumerate(packages):
             cached = self._store.get_mapping(
                 package.ecosystem, package.name, package.version_key
             )
+            if cached is not None:
+                cached_by_index[index] = cached
             if (
                 use_cache
                 and cached is not None
@@ -316,19 +322,34 @@ class DepPulseService:
             else:
                 pending.append(index)
 
+        # When a refreshed mapping points at a renamed repository, its numeric id is
+        # lost (the upstream resolver never supplies one). Keep the prior id as a
+        # repository-layer fallback hint so a failed refresh can still serve the
+        # cached snapshot instead of degrading.
+        prior_ids_by_slug: dict[str, int] = {}
         if pending:
             fetched = await asyncio.gather(
                 *(self._mapper.resolve(packages[index]) for index in pending)
             )
             for index, mapping in zip(pending, fetched, strict=True):
                 resolved[index] = self._store.upsert_mapping(mapping)
+                prior = cached_by_index.get(index)
+                if (
+                    prior is not None
+                    and prior.database_id is not None
+                    and mapping.database_id is None
+                ):
+                    slug = (mapping.repo_full_name or "").strip().strip("/").lower()
+                    if slug:
+                        prior_ids_by_slug.setdefault(slug, prior.database_id)
 
-        return [resolved[index] for index in range(len(packages))]
+        return [resolved[index] for index in range(len(packages))], prior_ids_by_slug
 
     async def _resolve_repositories(
         self,
         groups: dict[str, list[PackageMapping]],
         *,
+        prior_ids_by_slug: dict[str, int],
         use_cache: bool,
         assessed_at: datetime,
     ) -> tuple[dict[str, RepoSnapshot], dict[str, Degradation], QuotaStatus]:
@@ -337,27 +358,39 @@ class DepPulseService:
             return {}, {}, quota
 
         fresh: dict[str, RepoSnapshot] = {}
-        stale: dict[str, RepoSnapshot] = {}
+        cached_fallback: dict[str, RepoSnapshot] = {}
         to_fetch: list[str] = []
 
         for slug, mappings in groups.items():
             cached = self._store.get_repository_by_slug(slug)
             if cached is None:
                 cached = self._repository_from_mapping_ids(mappings)
+            identity_fallback = False
+            if cached is None:
+                prior_id = prior_ids_by_slug.get(slug)
+                if prior_id is not None:
+                    cached = self._store.get_repository(prior_id)
+                    identity_fallback = cached is not None
             if cached is None:
                 to_fetch.append(_preferred_slug(mappings, fallback=slug))
-            elif use_cache and self._store.repository_is_fresh(cached, now=assessed_at):
+            elif (
+                use_cache
+                and not identity_fallback
+                and self._store.repository_is_fresh(cached, now=assessed_at)
+            ):
                 fresh[slug] = cached
             else:
                 # ``use_cache=False`` still keeps the cached snapshot as a fallback
                 # when the refresh fails; it just cannot satisfy the request directly.
-                stale[slug] = cached
+                # A snapshot found only through the prior mapping's id belongs to an
+                # older name, so it is likewise fallback-only.
+                cached_fallback[slug] = cached
                 to_fetch.append(_preferred_slug(mappings, fallback=slug))
 
         fetched: dict[str, RepoSnapshot] = {}
         if to_fetch:
             fetched_by_slug, quota, _redirects = await self._github.fetch_repositories(
-                to_fetch, existing_by_slug=stale or None
+                to_fetch, existing_by_slug=cached_fallback or None
             )
             for slug, snapshot in fetched_by_slug.items():
                 stored = self._store.upsert_repository(snapshot)
@@ -366,7 +399,9 @@ class DepPulseService:
         snapshots: dict[str, RepoSnapshot] = {}
         degradations: dict[str, Degradation] = {}
         for slug in groups:
-            snapshot = fresh.get(slug) or fetched.get(slug) or stale.get(slug)
+            snapshot = (
+                fresh.get(slug) or fetched.get(slug) or cached_fallback.get(slug)
+            )
             if snapshot is None:
                 degradations[slug] = _missing_snapshot_degradation(quota)
                 continue
