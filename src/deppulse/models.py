@@ -180,7 +180,7 @@ class RiskFlag(BaseModel):
 class HealthVerdict(BaseModel):
     """Deterministic score result, present only when a repository is assessable."""
 
-    score: int | None = Field(default=None, ge=0, le=100)
+    score: int = Field(ge=0, le=100)
     grade: HealthGrade | None = None
     grade_note: str | None = None
     profile: HealthProfile | None = None

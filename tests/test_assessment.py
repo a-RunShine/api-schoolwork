@@ -18,6 +18,7 @@ from deppulse.assessment import (
 from deppulse.models import (
     AssessmentOutcome,
     Degradation,
+    HealthVerdict,
     PackageMapping,
     PackageRef,
     RepoSnapshot,
@@ -271,6 +272,13 @@ def test_repository_assessment_uses_the_same_outcome_contract() -> None:
     assert archived.verdict is None
     assert degraded.status == "degraded"
     assert degraded.degradation is not None
+
+
+def test_assessed_verdict_requires_a_score() -> None:
+    with pytest.raises(ValueError):
+        HealthVerdict()
+    with pytest.raises(ValueError):
+        HealthVerdict(score=None)
 
 
 def test_outcome_rejects_mismatched_status_shapes() -> None:

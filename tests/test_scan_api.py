@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote
 
@@ -332,6 +333,65 @@ def test_missing_scan_returns_structured_404(tmp_path) -> None:
     assert detail.json()["detail"]["reason"] == "scan_not_found"
     assert export.status_code == 404
     assert export.json()["detail"]["reason"] == "scan_not_found"
+
+
+def test_scan_listing_skips_legacy_payload(tmp_path) -> None:
+    db_path = tmp_path / "cache.db"
+    DepPulseStore(db_path)
+    legacy = {
+        "scan_id": "legacy",
+        "manifest_type": "package.json",
+        "filename": "package.json",
+        "ecosystem": "npm",
+        "total_packages": 1,
+        "assessed_count": 1,
+        "not_assessable_count": 0,
+        "unmapped_count": 0,
+        "flagged_count": 0,
+        "unique_repos_count": 1,
+        "degraded": False,
+        "created_at": NOW.isoformat(),
+        "assessed_at": NOW.isoformat(),
+        "items": [
+            {
+                "package": {"ecosystem": "npm", "name": "request", "version": "2.88.2"},
+                "status": "assessed",
+                "verdict": {"assessable": True, "score": 82},
+            }
+        ],
+        "quota": None,
+    }
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO manifest_scans (
+                scan_id, manifest_type, filename, ecosystem, total_packages,
+                assessed_count, not_assessable_count, unmapped_count, flagged_count,
+                unique_repos_count, degraded, created_at, result_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "legacy",
+                "package.json",
+                "package.json",
+                "npm",
+                1,
+                1,
+                0,
+                0,
+                0,
+                1,
+                0,
+                NOW.isoformat(),
+                json.dumps(legacy),
+            ),
+        )
+
+    with _client(tmp_path, Upstream()) as client:
+        response = client.get("/api/scans")
+
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 def test_export_json_is_attachment_with_full_result(tmp_path) -> None:
