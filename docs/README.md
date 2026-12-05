@@ -23,6 +23,11 @@
 - [specs/deppulse-mvp.md](specs/deppulse-mvp.md) — MVP 规格。判断功能是否在范围内时读。
 - [research/2026-11-25-deppulse-feasibility.md](research/2026-11-25-deppulse-feasibility.md) — 可行性研究，含 GitHub App 运维成本对比。
 
+## 答辩材料
+
+- [defense/答辩稿-DepPulse.md](defense/答辩稿-DepPulse.md) — 12 分钟答辩逐字稿（清单级 `DepPulse` 版）。
+- [defense/问答备答.md](defense/问答备答.md) — 现场问答备答，按「事实 → 取舍 → 边界」组织。
+
 ## 变更记录
 
 - [CHANGELOG-guardrails.md](CHANGELOG-guardrails.md) — 2026-12 工程守卫建设：CI、设计系统文档、测试重构的完整记录，以及代码评审抓到的两个阻断缺陷。
